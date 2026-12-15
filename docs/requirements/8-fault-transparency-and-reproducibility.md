@@ -710,6 +710,14 @@ def _default_code_script() -> str:
 > **拍板结论（Q2=A）**：把「锁定 / 声明 / 强制」拆成三刀，各用最小手段 —— 因为**单靠 `requires-python` 在本仓库结构下没有任何强制力**（见 §4.4：无 `[build-system]`，pip 不会执行该字段）。
 > **子决策**：① lock **不加 `--generate-hashes`**（哈希随平台轮子变化 ⇒ 本机 win 生成的哈希在 ubuntu 上必然不匹配；行业证据见 §4.4 —— gpt-researcher 用**环境标记**而非锁死哈希处理跨平台）；② ~~跨平台风险取「`pip-compile --python-version 3.11` 生成 + 首次 CI 运行实测」~~ ← **该子决策的前提已被实测推翻**（旗标不存在 + pip-compile 丢弃标记），**2026-09-16 追加拍板**改为：**用 `uv pip compile --universal` 生成带正确 PEP 508 标记的单文件锁**（详情见 §5.3.1 实测修正一/二/三、§5.3.5 拍板记录、§6.3 工具选型）。
 
+#### 2026-12-15 · [#406](https://github.com/TianJinYing2006/ikaoju/issues/406) 运行时 JSON 依赖调整
+
+沿用通用锁和原有 CI 审计。`requirements.txt` 将 PostgreSQL 检查点的下限调整为 3.3，并为已有的 SDK 和 LangSmith 传递依赖设定迁移后的下限。按 [LangGraph 上游改动](https://github.com/langchain-ai/langgraph/pull/10101) 和 [LangSmith 发布清单](https://github.com/langchain-ai/langsmith-python/blob/v0.16.12/pyproject.toml) 解析 `meteorjson`，不添加兼容别名、不忽略审计项，不更换状态图或业务代码。
+
+验收：在独立环境核对完整运行锁与 `pip check`；以 `tests/test_checkpoint_pg.py` 检查保存和续跑，并用临时 PostgreSQL 验证升级前写入的检查点能在升级后恢复。合入前仍需通过现有 CI 全部检查。若遇到兼容性问题，停止合并或按提交回退运行环境，不删除检查点。
+
+维护边界：[维护方说明](https://github.com/trailofbits/meteorjson) 给出的过渡维护期截至 **2027-05-31**，应在此前复核上游长期方案。
+
 #### 5.3.1 第一刀 · 锁定（真缺口）
 
 **用 `uv pip compile --universal` 生成 `requirements-lock.txt`，明确不用 `pip freeze`。**

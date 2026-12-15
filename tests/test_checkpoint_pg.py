@@ -69,6 +69,56 @@ def test_checkpointer_setup_roundtrip_and_resume():
             pass
 
 
+# #406：由 checkpoint-postgres 3.2.0 / checkpoint 4.3.1 的默认序列化器生成。
+# 固定旧字节，不能使用新依赖同时生成输入和预期值。
+_LEGACY_BLOB = bytes.fromhex(
+    "82a5737465707391a6e58e9fe69687a865766964656e63659382a26964a26631"
+    "a573636f7265cb3fe4000000000000c0c3"
+)
+_LEGACY_VALUE = {"steps": ["原文"], "evidence": [{"id": "f1", "score": 0.625}, None, True]}
+
+
+def test_legacy_checkpoint_channel_readback():
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    assert JsonPlusSerializer().loads_typed(("msgpack", _LEGACY_BLOB)) == _LEGACY_VALUE
+
+
+@pytest.mark.skipif(not DSN, reason="DR_TEST_DATABASE_URL 未设置（需要真实 PostgreSQL）")
+def test_legacy_postgres_checkpoint_readback():
+    """旧表的内联 JSONB 和 msgpack 通道须能合并回同一条状态。"""
+    import psycopg
+    from psycopg.types.json import Jsonb
+
+    from web.backend.checkpoint import get_pg_checkpointer
+
+    saver = get_pg_checkpointer(DSN)
+    assert saver is not None
+    tid = f"legacy-{uuid.uuid4().hex}"
+    checkpoint = {
+        "v": 4, "id": "cp-1", "ts": "2026-12-01T00:00:00+00:00",
+        "channel_values": {"topic": "文献校勘"}, "channel_versions": {"state": "1", "topic": "1"},
+        "versions_seen": {},
+    }
+    try:
+        with psycopg.connect(DSN) as conn:
+            conn.execute(
+                "INSERT INTO checkpoints(thread_id, checkpoint_id, checkpoint, metadata) "
+                "VALUES (%s, %s, %s, %s)",
+                (tid, checkpoint["id"], Jsonb(checkpoint), Jsonb({"step": 1, "source": "loop"})),
+            )
+            conn.execute(
+                "INSERT INTO checkpoint_blobs(thread_id, channel, version, type, blob) "
+                "VALUES (%s, 'state', '1', 'msgpack', %s)", (tid, _LEGACY_BLOB),
+            )
+        saved = saver.get_tuple({"configurable": {"thread_id": tid, "checkpoint_ns": ""}})
+        assert saved is not None
+        assert saved.checkpoint["channel_values"] == {"topic": "文献校勘", "state": _LEGACY_VALUE}
+        assert saved.metadata["step"] == 1
+    finally:
+        saver.delete_thread(tid)
+
+
 @pytest.mark.skipif(not DSN, reason="DR_TEST_DATABASE_URL 未设置（需要真实 PostgreSQL）")
 def test_sum_llm_tokens_ledger_reconciliation():
     """账本汇总契约（RunStore.sum_llm_tokens）：kind=llm、含 attempt、max(total, in+out)。"""
