@@ -14,9 +14,10 @@ type InteractionPanelProps = {
   busy: boolean
   error: StructuredError | null
   onAnswer: (action: string, text: string) => void
+  onRefresh?: () => void
 }
 
-export function InteractionPanel({ card, busy, error, onAnswer }: InteractionPanelProps) {
+export function InteractionPanel({ card, busy, error, onAnswer, onRefresh }: InteractionPanelProps) {
   const [text, setText] = useState('')
   const isClarify = card.kind === 'clarification'
   const questions = card.content.questions ?? []
@@ -45,6 +46,11 @@ export function InteractionPanel({ card, busy, error, onAnswer }: InteractionPan
           <span className="text-[11px] text-ink-muted">
             等待截止 {formatExpiry(card.expires_at)}
           </span>
+        )}
+        {onRefresh && (
+          <button type="button" className="secondary-button ml-auto !px-3 !py-2" disabled={busy} onClick={onRefresh}>
+            同步进度
+          </button>
         )}
         {expired && (
           <span className="text-[11px] font-semibold text-stamp-amber" data-testid="hitl-expired-hint">

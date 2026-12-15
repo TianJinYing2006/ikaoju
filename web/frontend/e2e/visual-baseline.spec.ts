@@ -1,6 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
-import { settleRun } from './helpers'
+import { openEvidence, settleRun } from './helpers'
 
 /** 截图基线（方向 B 视觉回归防线，docs/web-frontend-redesign-directions.md R7 遗留项）。
  *
@@ -59,28 +59,8 @@ const SHOT = {
   maxDiffPixelRatio: 0.005,
 }
 
-// ⚠️ 确定性关键：`reducedMotion: 'reduce'`。
-// 落地页有 JS 驱动的「打字机」（逐字输出）、滚动视差与 reveal 扫描 —— 静态截图永远
-// 抓不稳（实测每次截图像素数都在变）。而本应用的 `useTypewriter` / `useRevealAll` /
-// hero 视差在 `prefers-reduced-motion: reduce` 下**全部瞬时确定化**（全量文本、无视差、
-// reveal 直接可见），CSS 动效也被该媒体查询归零。
-// ⇒ 截图基线钉在 reduced-motion 渲染上；动画态的正确性由功能 e2e 覆盖
-//   （如 closure.spec 断言滚动驱动的工作流逐级激活），不靠静态像素。
+// 减动下使用静态书页。正常动画的实际像素、暂停、事件与焦点由 responsive.spec.ts 验证。
 test.use({ reducedMotion: 'reduce' })
-
-/** 把元素高度钉成整数像素，使**元素截图的尺寸**确定。
- *
- *  为什么必须：`#stage-verify` 的 `max-h-[calc(100dvh-2rem)]` 在 CI 上取整会来回抖
- *  1px（688 ↔ 689），而截图**尺寸不符不走容差**、直接报 `size mismatch`（实测 dev push
- *  命中过一次，PR 轮侥幸通过）。这里显式设 height+maxHeight = 由视口推出的整数
- *  （与 CSS 公式 `100dvh - 2rem` 一致），宽度保持自然。 */
-async function pinHeight(page: Page, selector: string, heightPx: number) {
-  await page.locator(selector).evaluate((el, h) => {
-    const node = el as HTMLElement
-    node.style.height = `${h}px`
-    node.style.maxHeight = `${h}px`
-  }, heightPx)
-}
 
 test.describe('视觉基线（桌面端）', () => {
   test.afterEach(async ({ page }) => {
@@ -107,8 +87,10 @@ test.describe('视觉基线（桌面端）', () => {
     // demo 默认免登录（与 research.spec 同口径，不拦截即进工作台）。
     await page.goto('/')
     await expect(page.locator('#topic')).toBeVisible()
-    await expect(page.getByTestId('status-badge')).toBeVisible()
-
+    await expect(page.getByRole('radio').first()).toBeVisible()
+    await expect(page.getByRole('button', { name: '开始研究' })).toBeDisabled()
+    await expect(page.getByTestId('status-badge')).toHaveCount(0)
+    await page.evaluate(() => document.fonts.ready)
     await expect(page).toHaveScreenshot('workbench-idle.png', SHOT)
   })
 
@@ -119,22 +101,14 @@ test.describe('视觉基线（桌面端）', () => {
 
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 90_000 })
     await expect(page.getByTestId('status-badge')).toContainText('研究完成', { timeout: 30_000 })
-    // 报告已整段替换完成（终局态），再把焦点移出输入框，避开光标。
-    await page.locator('#stage-report').click()
-
-    await expect(page.locator('#stage-report')).toHaveScreenshot('report-card.png', SHOT)
-    // 证据边栏：**主动滚入视口 + 固定尺寸 clip**。
-    // ① 不用 locator 截图：其截图矩形由 boundingBox 取整而来，元素高度即使钉成 688 仍可能得到
-    //    689（dev push 二次命中 688/689 的 size mismatch）；clip 把宽高写死 ⇒ 尺寸按构造确定。
-    // ② 必须先自己滚入视口：`toHaveScreenshot` 内部滚动会改变 `xl:sticky` 元素的位置，
-    //    导致裁剪区域与元素错位（实测漏此步 → 1% 像素差）。
-    // ③ clip 用**视口坐标**（与 boundingBox 同系；文档坐标会导致「Clipped area is outside」）。
-    await page.locator('#stage-verify').scrollIntoViewIfNeeded()
-    await pinHeight(page, '#stage-verify', 688)
-    const clip = await page.locator('#stage-verify').evaluate((el) => {
-      const rect = el.getBoundingClientRect()
-      return { x: Math.round(rect.left), y: Math.round(rect.top), width: 320, height: 688 }
-    })
-    await expect(page).toHaveScreenshot('evidence-margin.png', { ...SHOT, clip })
+    // 终帧可能先于异步 Markdown 挂载。避免点击长文中心时误开链接或脚注。
+    await expect(page.locator('#stage-report article h1')).toHaveText('视觉基线演示主题')
+    await page.evaluate(() => document.fonts.ready)
+    // 两项均为阻塞断言；首张图不一致时仍采集抽屉的实际渲染供审查。
+    await expect.soft(page.locator('#stage-report')).toHaveScreenshot('report-card.png', SHOT)
+    await openEvidence(page)
+    const sheet = page.getByTestId('reader-sheet').getByRole('dialog')
+    await expect(sheet.locator('#stage-verify')).toBeVisible()
+    await expect(sheet).toHaveScreenshot('evidence-margin.png', SHOT)
   })
 })

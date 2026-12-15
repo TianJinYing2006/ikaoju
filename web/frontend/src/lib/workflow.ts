@@ -63,7 +63,7 @@ export function workflowStages(input: {
   const { status, hasResult, qualityKind, outputUnderReview = false } = input
   const started = status !== 'idle'
   const terminal =
-    status === 'done' || status === 'cancelled' || status === 'timeout' || status === 'error'
+    status === 'done' || status === 'cancelled' || status === 'timeout' || status === 'budget_exceeded' || status === 'error'
 
   // 「已有报告」**蕴含**前面的步骤必然发生过 —— 用蕴含关系，而不是靠调用方保证顺序。
   // 这样模型对任意输入都自洽：不会出现「报告已完成、但新建研究未完成」这类阶段倒挂

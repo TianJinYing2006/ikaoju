@@ -47,7 +47,7 @@ describe('workflowStages：阶段推进', () => {
   it('取消 / 超时 / 失败且无报告 ⇒ interrupted，且**不高亮**任何阶段', () => {
     // 刻意不回落到「运行」或「报告」：回落会把一个已完成/不存在的阶段标成「当前」。
     // 「链路断在哪」由 interrupted 的文案表达。
-    for (const status of ['cancelled', 'timeout', 'error'] as StreamStatus[]) {
+    for (const status of ['cancelled', 'timeout', 'budget_exceeded', 'error'] as StreamStatus[]) {
       const state = run(status)
       expect(state.interrupted, status).toBe(true)
       expect(state.stages.some((s) => s.current), status).toBe(false)
@@ -64,7 +64,7 @@ describe('workflowStages：阶段推进', () => {
 
 describe('workflowStages：不变式', () => {
   const STATUSES: StreamStatus[] = [
-    'idle', 'starting', 'running', 'stopping', 'done', 'cancelled', 'timeout', 'error',
+    'idle', 'starting', 'running', 'stopping', 'done', 'cancelled', 'timeout', 'budget_exceeded', 'error',
   ]
 
   it('任何状态 × 有无报告 × 质量任意 ⇒ 当前阶段至多一个，且必未完成', () => {
@@ -87,7 +87,7 @@ describe('workflowStages：不变式', () => {
   it('「已完成」不会出现在「当前阶段」之后（阶段是单调推进的）', () => {
     // 只枚举**可达**组合：`result` 只可能由终局的 RUN_FINISHED 带出，
     // 因此「有报告 + 非终局」在 SSE 协议下不可达（模型对它是自洽的，见 workflow.ts 的蕴含注释）。
-    const TERMINAL: StreamStatus[] = ['done', 'cancelled', 'timeout', 'error']
+    const TERMINAL: StreamStatus[] = ['done', 'cancelled', 'timeout', 'budget_exceeded', 'error']
     for (const status of STATUSES) {
       for (const hasResult of [false, true]) {
         if (hasResult && !TERMINAL.includes(status)) continue

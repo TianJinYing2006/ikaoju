@@ -7,13 +7,14 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:unit": "vitest run",
+    "test:unit": "node -e \"import(require('node:url').pathToFileURL(require('node:fs').realpathSync.native('node_modules/vitest/vitest.mjs')))\" vitest run",
     "e2e": "npm run build && playwright test",
     "e2e:only": "playwright test",
     "e2e:headed": "playwright test --headed"
   },
   "dependencies": {
     "@sentry/browser": "^11.4.0",
+    "motion": "12.23.24",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.3",

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { expect, test } from '@playwright/test'
 
-import { settleRun } from './helpers'
+import { openExports, settleRun } from './helpers'
 
 /** 需求 38 F3：DOCX 同步导出（桌面端）。
 
@@ -23,6 +23,7 @@ test.describe('DOCX 导出（需求 38 F3）', () => {
     await page.click('button[type="submit"]')
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 90_000 })
 
+    await openExports(page)
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 30_000 }),
       page.click('[data-testid="export-docx-button"]'),

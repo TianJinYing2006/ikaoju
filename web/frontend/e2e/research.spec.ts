@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { settleRun } from './helpers'
+import { openEvidence, openExports, openMore, settleRun, startNewTopic } from './helpers'
 
 /** 桌面端主流程：发起 → 实时事件 → 报告 → 导出。
 
@@ -30,11 +30,14 @@ test.describe('研究主流程（桌面端）', () => {
     // 终局：报告区渲染出来
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 90_000 })
     const report = page.locator('article.report-prose')
-    await expect(report).toContainText('演示研究报告')
+    await expect(report.locator('h1')).toHaveText('端到端演示主题')
+    await expect(page.getByTestId('report-heading')).toContainText('演示')
     await expect(page.getByTestId('status-badge')).toContainText('研究完成')
 
     // #14 运行摘要：总耗时 / 节点数 / 检索跳数 / 降级条目 / 报告字数 / 成本估算
+    await page.getByTestId('inspect-run').click()
     const summary = page.locator('[data-testid="run-summary"]')
+    await summary.getByText('运行明细').click()
     await expect(summary).toBeVisible()
     await expect(summary).toContainText('报告字数')
     await expect(summary).toContainText('成本估算')
@@ -68,7 +71,49 @@ test.describe('研究主流程（桌面端）', () => {
     // 终局后保留 run_id（#12）⇒ 回放重建最终态，刷新不丢报告
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 60_000 })
     await expect(page.getByTestId('status-badge')).toContainText('研究完成')
-    await expect(page.locator('article.report-prose')).toContainText('演示研究报告')
+    await expect(page.locator('article.report-prose h1')).toHaveText('完成后续看')
+    await expect(page.getByTestId('report-heading')).toContainText('演示')
+  })
+
+  test('本地演示链接只回放已完成的演示任务，不提交、不借用或写入原会话', async ({ page }) => {
+    await page.fill('#topic', '世界十大未解之谜')
+    await page.getByRole('button', { name: '开始研究' }).click()
+    await expect(page.getByTestId('report-heading')).toBeVisible()
+    const id = await page.evaluate(() => sessionStorage.getItem('dr.lastRunId'))
+    expect(id).toMatch(/^[0-9a-f]{12}$/)
+    await page.goto('about:blank')
+    const saved = { 'dr.lastRunId': 'old-run', 'dr.draft': '{"topic":"旧草稿"}', 'dr.lastRequest': '{"topic":"旧参数"}' }
+    await page.addInitScript(values => {
+      for (const [key, value] of Object.entries(values)) sessionStorage.setItem(key, value)
+    }, saved)
+    const writes: string[] = []
+    page.on('request', req => { if (req.method() !== 'GET') writes.push(req.method()) })
+    await page.goto(`/#demo-run=${id}`)
+    await expect(page.locator('article.report-prose h1')).toHaveText('世界十大未解之谜', { timeout: 8000 })
+    await openMore(page)
+    await page.getByTestId('launch-expand').click()
+    await expect(page.locator('#topic')).toHaveValue('世界十大未解之谜')
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+    expect(await page.evaluate(() => Object.fromEntries(Object.entries(sessionStorage)))).toMatchObject(saved)
+    expect(writes).toEqual([])
+  })
+
+  test('健康检查非演示时忽略演示编号；未完成的演示不能进入回放', async ({ page }) => {
+    let preview = false
+    let requests = 0
+    const id = 'abc123abc123'
+    await page.route('**/api/health', route => route.fulfill({ json: { demo_mode: preview } }))
+    await page.route(`**/api/research/${id}**`, route => {
+      requests++
+      return route.fulfill({ json: { status: 'running', has_report: false } })
+    })
+    await page.goto(`/?reload=1#demo-run=${id}`)
+    await expect(page.locator('#topic')).toBeVisible()
+    expect(requests).toBe(0)
+    preview = true
+    await page.reload()
+    await expect(page.getByRole('alert')).toContainText('只能预览已完成的演示报告')
+    expect(requests).toBe(1)
   })
 
   test('降级事件在运行中实时可见', async ({ page }) => {
@@ -87,6 +132,7 @@ test.describe('研究主流程（桌面端）', () => {
     await page.click('button[type="submit"]')
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 90_000 })
 
+    await openExports(page)
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.click('[data-testid="export-button"]'),
@@ -112,6 +158,7 @@ test.describe('研究主流程（桌面端）', () => {
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 90_000 })
 
     // 演示图固定命中 local://knowledge-base/market-notes ⇒ 面板要列出文件名，而不是只给计数
+    await openEvidence(page)
     await expect(page.getByTestId('rag-hit-list').getByTestId('rag-hit-item'))
       .toContainText('knowledge-base/market-notes')
   })
@@ -130,7 +177,8 @@ test.describe('研究主流程（桌面端）', () => {
     await page.click('button[type="submit"]')
     await expect(page.getByTestId('report-heading')).toBeVisible({ timeout: 90_000 })
 
-    // R6b-2：报告成为主角 ⇒ 启动表单自动折叠为摘要条
+    // 终稿将参数收进更多操作，展开仍可接着编辑。
+    await openMore(page)
     await expect(page.getByTestId('launch-expand')).toBeVisible()
     await expect(page.locator('#topic')).toHaveCount(0)
 
@@ -144,8 +192,8 @@ test.describe('研究主流程（桌面端）', () => {
     await page.click('button[type="submit"]')
     await expect(page.getByTestId('report-heading')).toBeVisible({ timeout: 90_000 })
 
-    // 需求 18（#74）：折叠条上的「新研究」一键回到干净起点（档位保留）
-    await page.getByTestId('launch-new-topic').click()
+    // 需求 18（#74）：更多操作中的「新研究」回到干净起点（档位保留）
+    await startNewTopic(page)
     await expect(page.locator('#topic')).toBeVisible()
     await expect(page.locator('#topic')).toHaveValue('')
     await expect(page.locator('#topic')).toBeFocused()
@@ -162,6 +210,7 @@ test.describe('研究主流程（桌面端）', () => {
     await page.click('button[type="submit"]')
     await expect(page.getByTestId('report-heading')).toBeVisible({ timeout: 90_000 })
 
+    await openEvidence(page)
     const margin = page.locator('aside[aria-label="证据边栏"]')
     await expect(margin).toBeVisible()
     await expect(margin.getByText('引用校验')).toBeVisible()
@@ -172,6 +221,7 @@ test.describe('研究主流程（桌面端）', () => {
     await page.click('button[type="submit"]')
     await expect(page.getByTestId('report-heading')).toBeVisible({ timeout: 90_000 })
 
+    await openEvidence(page)
     const margin = page.locator('aside[aria-label="证据边栏"]')
     const cards = margin.getByTestId('citation-card')
     await expect(margin.getByTestId('evidence-filter-all')).toHaveAttribute('aria-pressed', 'true')
@@ -191,10 +241,12 @@ test.describe('研究主流程（桌面端）', () => {
     await page.click('button[type="submit"]')
     await expect(page.getByTestId('report-heading')).toBeVisible({ timeout: 90_000 })
 
+    await openEvidence(page)
     const margin = page.locator('aside[aria-label="证据边栏"]')
     await margin.getByTestId('evidence-filter-relaxed').click()
     await expect(margin.getByTestId('citation-card')).toHaveCount(0)
 
+    await page.keyboard.press('Escape')
     await page.getByTestId('citation-ref-1').first().click()
     await expect(margin.getByTestId('evidence-filter-all')).toHaveAttribute('aria-pressed', 'true')
     await expect(margin.locator('#citation-1')).toHaveAttribute('data-active', 'true')
@@ -234,6 +286,8 @@ test.describe('研究主流程（桌面端）', () => {
 
     // 报告产出且质量结论随之产生 ⇒ 后两段都完成
     await expect(page.getByTestId('report-heading')).toBeVisible({ timeout: 90_000 })
+    await openMore(page)
+    await expect(rail).toBeVisible()
     await expect(page.getByTestId('workflow-stage-report')).toHaveAttribute('data-stage-state', 'done')
     await expect(page.getByTestId('workflow-stage-verify')).toHaveAttribute('data-stage-state', 'done')
   })

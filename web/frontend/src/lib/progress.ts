@@ -26,7 +26,31 @@ export const STAGES = [
 const EST_TOTAL_NODES = 24
 
 /** 终局类型（2026-10-31 #308：失败/取消/超时都不能再显示成「完成 100%」）。 */
-export type ProgressOutcome = 'running' | 'finished' | 'cancelled' | 'timeout' | 'error'
+export type StopOutcome = 'cancelled' | 'timeout' | 'budget_exceeded'
+export type ProgressOutcome = 'running' | 'finished' | 'error' | StopOutcome
+
+/** 需求 10 §5.9.1：预算闸和超时都是 cancelled=false；按明确原因分流，布尔值只作兼容。 */
+export function stopOutcome(event: { stop_reason?: string; cancelled?: boolean }): StopOutcome | null {
+  if (event.stop_reason === 'budget_exceeded') return 'budget_exceeded'
+  if (event.stop_reason === 'timeout' || event.stop_reason === 'approval_expired') return 'timeout'
+  if (event.cancelled || event.stop_reason === 'cancelled' || event.stop_reason === 'user_cancelled') return 'cancelled'
+  return null
+}
+
+/** 排队、等待中取消及租约清扫可直接写终态，没有 Worker 发终帧。
+ * 有真实终帧或报告时必须等回放，不从快照编造报告或判定成功。 */
+export function snapshotStop(snapshot: {
+  status?: string
+  cancelled?: boolean
+  stop_reason?: string
+  last_event_type?: string
+  has_report?: boolean
+}): StopOutcome | 'error' | null {
+  if (snapshot.status !== 'finished' || snapshot.has_report ||
+    snapshot.last_event_type === 'RUN_FINISHED' || snapshot.last_event_type === 'RUN_ERROR') return null
+  if (snapshot.stop_reason === 'lost' || snapshot.stop_reason === 'error') return 'error'
+  return stopOutcome(snapshot)
+}
 
 /** 进度所需原始量（R5：由事件流增量累加，不再每帧全量重扫）。 */
 export interface ProgressSummary {
@@ -72,16 +96,7 @@ export function applyEvent(summary: ProgressSummary, event: AguiEvent): Progress
     }
   }
   if (event.type === 'RUN_FINISHED') {
-    const finished = event as RunFinishedEvent
-    // ⚠️ 后端超时收口是 RUN_FINISHED(stop_reason=timeout, cancelled=false)；
-    // 只看 cancelled 会把「已到时限停止」误判成正常完成（#308 自审发现）。
-    const outcome: ProgressOutcome =
-      finished.stop_reason === 'timeout'
-        ? 'timeout'
-        : finished.cancelled || finished.stop_reason === 'cancelled'
-          ? 'cancelled'
-          : 'finished'
-    return { ...summary, outcome }
+    return { ...summary, outcome: stopOutcome(event as RunFinishedEvent) ?? 'finished' }
   }
   if (event.type === 'RUN_ERROR') {
     return { ...summary, outcome: 'error' }
@@ -131,15 +146,15 @@ export function computeProgress(input: ProgressSummary): Progress {
   }
 
   // 🚨 #308：失败/取消/超时是「停止」不是「完成」——不得出现 100% / 已完成。
-  if (outcome === 'error' || outcome === 'cancelled' || outcome === 'timeout') {
+  if (outcome !== 'running') {
     return {
       stageIndex: idx >= 0 ? idx + 1 : 0,
-      stageName:
-        outcome === 'error'
-          ? '运行失败'
-          : outcome === 'timeout'
-            ? '已到时限停止'
-            : '已停止',
+      stageName: {
+        error: '运行失败',
+        timeout: '已到时限停止',
+        budget_exceeded: '已达预算上限',
+        cancelled: '已停止',
+      }[outcome],
       percent: Math.round(partialPercent),
       innerPercent: Math.round(inner * 100),
       etaSeconds: null,

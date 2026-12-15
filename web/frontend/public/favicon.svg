@@ -1,9 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img">
-  <title>ikaoju</title>
-  <desc>三条资料线收束成一个朱色结论块——研究报告的动词。</desc>
-  <rect width="100" height="100" rx="24" fill="#FBFAF7"/>
-  <rect x="24" y="25" width="52" height="6" rx="3" fill="#AEB9C7"/>
-  <rect x="24" y="39" width="52" height="6" rx="3" fill="#AEB9C7"/>
-  <rect x="24" y="53" width="52" height="6" rx="3" fill="#AEB9C7"/>
-  <rect x="24" y="69" width="34" height="14" rx="4" fill="#C2452D"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#224ada">
+  <title>爱考据</title>
+  <path d="M2 11c6 0 12 2 17 7v18C14 32 8 30 2 30zM38 11c-6 0-12 2-17 7v18c5-4 11-6 17-6z"/>
+  <path d="M8 4c6 1 10 6 12 12A32 32 0 0 0 8 10zm24 0c-6 1-10 6-12 12a32 32 0 0 1 12-6z"/>
 </svg>

@@ -1,18 +1,25 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ReaderBar, ReaderSheet, type ReaderPanel } from './features/report/Reader'
+import { Folio, MotionSwitch } from './features/report/Folio'
+import { demoHeading } from './lib/reader'
 import AccountPanel from './components/AccountPanel'
 import BeianLink from './components/BeianLink'
 import ShareModal from './components/ShareModal'
-import { BoundaryCard, LaunchForm, RagStatusCard } from './features/launch/LaunchPanels'
+import { LaunchForm, RagStatusCard } from './features/launch/LaunchPanels'
+import { Icon } from './components/Scenery'
+import { TextEffect } from './components/MotionPrimitives'
+import { openingWords } from './components/ReportView'
 import { FollowupPanel, InteractionPanel } from './features/hitl/HitlPanels'
 import {
   EvidenceMargin,
+  ExportActions,
   ReflectionList,
   ReportCard,
   ReportPreviewCard,
   SourcesList,
   ValidatorStats,
 } from './features/report/ReportPanels'
-import { ErrorCard, RunStrip, TimeoutCard, TracePanels } from './features/run/RunPanels'
+import { ErrorCard, RunStrip, RunSummary, TimeoutCard, TracePanels } from './features/run/RunPanels'
 import { WorkflowRail } from './features/workflow/WorkflowRail'
 import {
   type StreamStatus,
@@ -67,6 +74,7 @@ const STATUS_ANNOUNCEMENTS: Partial<Record<StreamStatus, string>> = {
   done: '研究完成',
   cancelled: '研究已取消',
   timeout: '研究已超时停止',
+  budget_exceeded: '本次研究已达预算上限，已停止',
   error: '研究出错，请查看错误信息',
 }
 
@@ -113,16 +121,16 @@ function persistDraft(draft: { topic: string; instructions: string }): void {
   }
 }
 
-export default function App() {
-  const [storedDraft] = useState(readStoredDraft)
+export default function App({ previewRun }: { previewRun?: string }) {
+  const [storedDraft] = useState(() => previewRun ? null : readStoredDraft())
   const [topic, setTopic] = useState(storedDraft?.topic ?? '')
   const [instructions, setInstructions] = useState(storedDraft?.instructions ?? '')
-  const [copyState, setCopyState] = useState<'idle' | 'copied'>('idle')
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   // P0 profile 固化：前端只选档位（quick / standard），底层参数由服务端固定。
   const [profile, setProfile] = useState('quick')
   const [options, setOptions] = useState<RunOptions | null>(null)
   const [shareRunId, setShareRunId] = useState<string | null>(null)
-  const [activeCitation, setActiveCitation] = useState<number | null>(null)
+  const [activeCitation, setActiveCitation] = useState<{ number: number } | null>(null)
   // P6-A：是否开启鉴权（登录门开关；未开启时保持匿名可用）
   const [authRequired, setAuthRequired] = useState(false)
   // P1-7 重试：记住**上一次实际发起**的参数（不是当前表单值）——
@@ -161,8 +169,13 @@ export default function App() {
     resetRunState,
     start,
     resume,
+    reconnect,
+    approvalExpired,
     cancel,
-  } = useResearchStream()
+  } = useResearchStream(previewRun)
+  // 外部演示只读回放，不触碰本标签原有恢复点；显式提交新研究并获接受后才进入正常会话。
+  const [previewing, setPreviewing] = useState(Boolean(previewRun))
+  const previewTopic = useRef('')
 
   // 拉可用选项：搜索源可用性与运行档位列表；拉不到不阻断（沿用本地默认）。
   useEffect(() => {
@@ -186,26 +199,35 @@ export default function App() {
     return () => { cancelled = true }
   }, [])
 
-  // 档位分段切换器：选中项下标用于平移高亮块。
   const profileOptions = options?.profiles ?? []
-  const activeProfile = profileOptions.find((item) => item.value === profile)
-  const activeProfileIndex = Math.max(
-    profileOptions.findIndex((item) => item.value === profile),
-    0,
-  )
+  const [reading, setReading] = useState(false)
+  const [daylight, setDaylight] = useState(true)
+  const [motionPaused, setMotionPaused] = useState(false)
+  const motionControl = <MotionSwitch paused={motionPaused} onToggle={() => setMotionPaused(value => !value)} />
+  const [uploadSlot, setUploadSlot] = useState<HTMLDivElement | null>(null)
+  // Drafting a new question must not discard the last report until the server accepts the new run.
+  const [draftingNew, setDraftingNew] = useState(false)
+  const idle = draftingNew || (status === 'idle' && !error && !result && connectionStatus !== 'interrupted')
+  const [panel, setPanel] = useState<ReaderPanel>(null)
+  const pagePosition = useRef(0)
+  const toggleReading = useCallback(() => setReading(value => !value), [])
+  useEffect(() => { setReading(false); setPanel(null) }, [runId])
 
   // #9 刷新恢复：会话里若有活跃 run，先问后端画像再**从 0 回放**已发生事件。
   // 回放不产生新的研究/LLM 调用；后端进程重启后快照 404 ⇒ 自动回 idle。
-  useEffect(() => {
-    void (async () => {
-      const restored = await resume()
-      if (!restored) return
-      // 时长对齐后端画像，刷新不把计时清零
-      setRunStartedAt(Date.now() - restored.elapsedSeconds * 1000)
+  const restoreRun = useCallback(async () => {
+    const restored = await resume()
+    if (!restored) return
+    setRunStartedAt(Date.now() - restored.elapsedSeconds * 1000)
+    if (previewRun) {
+      setTopic(restored.topic ?? '')
+      previewTopic.current = restored.topic ?? ''
+    } else {
       const storedParams = readStoredLaunchParams()
       if (storedParams) setLastRequest(storedParams)
-    })()
-  }, [resume])
+    }
+  }, [resume, previewRun])
+  useEffect(() => { void restoreRun() }, [restoreRun])
 
   const running = status === 'starting' || status === 'running' || status === 'stopping'
 
@@ -225,8 +247,10 @@ export default function App() {
   const outputUnderReview = Boolean(finished?.output_under_review)
   const hasReport = Boolean(result && (finished?.has_report ?? Boolean(result.report.trim())))
 
-  // 空终局结果仍保留表单，方便用户重新发起研究。
-  useEffect(() => {
+  const reader = !idle && !running && hasReport && !outputUnderReview && Boolean(result?.report.trim())
+  const demo = Boolean(reader && result && demoHeading(result.report))
+  // 空终局结果仍保留表单；终稿在首帧前收拢，避免标题向上闪跳。
+  useLayoutEffect(() => {
     if (hasReport) setLaunchOpen(false)
   }, [hasReport])
   // 验收点②：**任务维度与质量维度正交** —— 「研究完成」不等于「引用通过」。
@@ -236,14 +260,14 @@ export default function App() {
   // 验收点①：整条链路的阶段推进（与上面的运行状态、质量结论同源，但关注点不同）
   const workflow = useMemo(
     () => workflowStages({
-      status,
-      hasResult: hasReport,
-      qualityKind: quality.kind,
+      status: idle ? 'idle' : status,
+      hasResult: !idle && hasReport,
+      qualityKind: idle ? 'pending' : quality.kind,
       // 「报告命中预检 ⇒ 导出/分享按钮禁用」是导出阶段的真实完成条件；
       // 不传它这一段会与报告阶段永远同步，等于装饰。
       outputUnderReview,
     }),
-    [status, hasReport, quality, outputUnderReview],
+    [idle, status, hasReport, quality, outputUnderReview],
   )
   // 完整活动：原先 .slice(-18) 会把早期事件挤掉，导致「之前的活动丢失」。
   // 容器本身已可滚动，这里不再截断。
@@ -309,12 +333,14 @@ export default function App() {
   // R3（审计 U43）：草稿防抖落 sessionStorage + 离页强制 flush（刷新/关标签不丢）
   const draftRef = useRef({ topic, instructions })
   useEffect(() => {
+    if (previewing) return
     draftRef.current = { topic, instructions }
     const handle = window.setTimeout(() => persistDraft(draftRef.current), 500)
     return () => window.clearTimeout(handle)
-  }, [topic, instructions])
+  }, [topic, instructions, previewing])
 
   useEffect(() => {
+    if (previewing) return
     const flush = () => persistDraft(draftRef.current)
     window.addEventListener('pagehide', flush)
     window.addEventListener('beforeunload', flush)
@@ -322,7 +348,7 @@ export default function App() {
       window.removeEventListener('pagehide', flush)
       window.removeEventListener('beforeunload', flush)
     }
-  }, [])
+  }, [previewing])
 
   /** 审计 #328：登出/注销/本机会话被撤销后，清空 App 级会话状态。
    *
@@ -344,20 +370,35 @@ export default function App() {
     setDocxState('idle')
     setCopyState('idle')
     setLaunchOpen(true)
+    setDraftingNew(false)
+    setReading(false)
+    setPreviewing(false)
     setAnnouncement('已退出登录')
   }, [resetRunState])
 
   const launch = (params: LaunchParams) => {
-    // 从发起时刻开始计时（不是等第一个节点完成）
-    setRunStartedAt(Date.now())
-    stoppedAtRef.current = null
+    setDraftingNew(false)
+    setReading(false)
+    setPanel(null)
+    window.scrollTo(0, 0)
+    const startedAt = Date.now()
     setLastRequest(params)
-    setExportState('idle')
-    setPdfState('idle')
-    setDocxState('idle')
-    setActiveCitation(null)
-    storeLaunchParams(params)
-    void start(params.topic, params.instructions, params.profile)
+    void start(params.topic, params.instructions, params.profile).then((accepted) => {
+      // 只有实际启动后才替换旧报告的计时、操作状态和刷新恢复参数。
+      if (!accepted) return
+      setRunStartedAt(startedAt)
+      stoppedAtRef.current = null
+      setCopyState('idle')
+      setExportState('idle')
+      setPdfState('idle')
+      setDocxState('idle')
+      setActiveCitation(null)
+      storeLaunchParams(params)
+      if (previewing) {
+        setPreviewing(false)
+        history.replaceState(null, '', location.pathname + location.search)
+      }
+    })
   }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -381,6 +422,8 @@ export default function App() {
   // 档位（profile）保留；运行中不可用（折叠条上的按钮同步 disabled）。
   const handleNewTopic = () => {
     if (running) return
+    pagePosition.current = window.scrollY
+    setPanel(null)
     setTopic('')
     setInstructions('')
     setExportState('idle')
@@ -388,21 +431,38 @@ export default function App() {
     setDocxState('idle')
     setActiveCitation(null)
     setLaunchOpen(true)
+    setReading(false)
+    setDraftingNew(true)
+    window.scrollTo(0, 0)
     setAnnouncement('已清空输入，可开始新研究')
     window.setTimeout(() => document.getElementById('topic')?.focus(), 0)
   }
 
+  const reportActions = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    reportActions.current = controller
+    return () => controller.abort()
+  }, [runId])
+
   const copyReport = async () => {
-    if (!hasReport || outputUnderReview || !result?.report) return
-    await navigator.clipboard.writeText(result.report)
-    setCopyState('copied')
-    window.setTimeout(() => setCopyState('idle'), 1600)
+    const signal = reportActions.current?.signal
+    if (!signal || !hasReport || outputUnderReview || !result?.report) return
+    try {
+      await navigator.clipboard.writeText(result.report)
+      if (signal.aborted) return
+      setCopyState('copied')
+      window.setTimeout(() => { if (!signal.aborted) setCopyState('idle') }, 1600)
+    } catch {
+      if (!signal.aborted) setCopyState('failed')
+    }
   }
 
-  const focusCitation = (citationNumber: number) => {
-    setActiveCitation(citationNumber)
-    setAnnouncement(`已定位引用 ${citationNumber}`)
-  }
+  const focusCitation = useCallback((citationNumber: number) => {
+    setPanel('evidence')
+    setActiveCitation({ number: citationNumber })
+    setAnnouncement(`已定位第 ${citationNumber} 条引用证据`)
+  }, [])
 
   // P1-6：改走后端导出 —— 前端 Blob 那份只有正文，脱离页面后无从自证来源；
   // 后端版本带 run_id / run_status / 降级条数等审计元数据与引用清单。
@@ -410,13 +470,15 @@ export default function App() {
   const downloadReport = async (format: 'md' | 'docx') => {
     if (!runId || !hasReport || outputUnderReview) return
     const setState = format === 'md' ? setExportState : setDocxState
-    const message = await downloadSyncReport(runId, format)
+    const signal = reportActions.current?.signal
+    const message = await downloadSyncReport(runId, format, signal)
+    if (signal?.aborted) return
     if (message) {
       setState('failed')
       return
     }
     setState('exported')
-    window.setTimeout(() => setState('idle'), 1600)
+    window.setTimeout(() => { if (!signal?.aborted) setState('idle') }, 1600)
   }
 
   const exportReport = () => downloadReport('md')
@@ -427,13 +489,69 @@ export default function App() {
   const exportPdf = async () => {
     if (!runId || !hasReport || outputUnderReview || pdfState === 'working') return
     setPdfState('working')
-    const state = await downloadPdfReport(runId)
+    const signal = reportActions.current?.signal
+    const state = await downloadPdfReport(runId, undefined, undefined, signal)
+    if (signal?.aborted) return
     setPdfState(state)
-    if (state === 'exported') window.setTimeout(() => setPdfState('idle'), 2000)
+    if (state === 'exported') window.setTimeout(() => { if (!signal?.aborted) setPdfState('idle') }, 2000)
   }
 
+  if (previewing && !result && !draftingNew && connectionStatus !== 'interrupted') {
+    return <main className="desk in-session p-6 text-center text-sm">
+      {error ? <><p role="alert">{error.message}</p><a className="underline" href="/">返回工作台</a></> : <p role="status">正在展开演示报告…</p>}
+    </main>
+  }
+
+  const openEvidence = () => {
+    setActiveCitation(null)
+    setPanel('evidence')
+  }
+  const toggleLaunch = () => {
+    if (reader) {
+      if (!launchOpen) pagePosition.current = window.scrollY
+      setPanel(null)
+      requestAnimationFrame(() => {
+        window.scrollTo(0, launchOpen ? pagePosition.current : 0)
+        document.querySelector<HTMLElement>(launchOpen ? '[aria-controls="reader-more"]' : '#topic')?.focus({ preventScroll: true })
+      })
+    }
+    setLaunchOpen(open => !open)
+  }
+  const runStrip = <RunStrip
+    statusInfo={statusInfo} runId={runId}
+    currentActivity={interaction ? (interaction.kind === 'clarification' ? '请补充研究范围' : '请确认研究计划') : currentActivity}
+    progress={progress} cancelling={status === 'stopping'} waiting={Boolean(interaction)} running={running}
+    startedAt={runStartedAt} timeoutSeconds={timeoutSeconds} stepsCount={steps.length} tokenUsed={tokenUsed}
+    costLabel={costLabel} findingsCount={findingsCount} sourceCount={sourceCount} finished={finished} quality={quality}
+    onInspect={reader ? () => setPanel('process') : undefined}
+  />
+  const actions = result && <ExportActions
+    result={result} runId={runId} outputUnderReview={outputUnderReview} hasReport={hasReport}
+    copyState={copyState} exportState={exportState} pdfState={pdfState} docxState={docxState}
+    onCopy={() => void copyReport()} onExport={() => void exportReport()}
+    onExportPdf={() => void exportPdf()} onExportDocx={() => void exportDocx()}
+    shareEnabled={Boolean(options?.share_enabled)}
+    onShare={() => { if (runId && hasReport && !outputUnderReview) setShareRunId(runId) }}
+  />
+  const evidence = result && <aside id="stage-verify" className="evidence-scroll" tabIndex={0} role="region" aria-label="证据边栏">
+    <EvidenceMargin citations={result.citations} quality={quality} activeCitation={activeCitation} />
+    <RagStatusCard ragSources={ragSources} />
+    <SourcesList sources={result.visited_sources} />
+  </aside>
+  const process = <>
+    {result && <>
+      {finished && <RunSummary finished={finished} runId={runId} elapsedMs={elapsedMs} stepsCount={steps.length}
+                               outputUnderReview={outputUnderReview} quality={quality} />}
+      <ReflectionList log={result.reflection_log} />
+      <ValidatorStats stats={result.validator_stats} depth={result.depth} />
+    </>}
+    <TracePanels timeline={timeline} degradations={degradations} eventsCount={events.length} running={running} />
+  </>
+
   return (
-    <div className="min-h-dvh">
+    <div className={`desk ${idle ? 'at-rest' : 'in-session'} ${reader ? 'scroll-reader' : ''} ${reading && reader ? 'reading' : ''}`}
+         data-daylight={daylight ? 'true' : undefined}>
+      {(idle || (running && !reader)) && <Folio still={motionPaused || Boolean(interaction)} daylight={daylight} />}
       {/* R4a（审计 U20）：跳过导航直达主内容（键盘/读屏） */}
       <a href="#main"
          className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-stamp-blue focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-white">
@@ -443,30 +561,33 @@ export default function App() {
       <div className="sr-only" role="status" aria-live="polite" data-testid="live-region">
         {announcement}
       </div>
-      <header className="border-b border-rule bg-paper">
-        <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3">
-            <div className="grid h-9 w-9 place-items-center rounded-md border border-stamp-blue/30 bg-stamp-blue/10 text-base text-stamp-blue"
-                 aria-hidden="true">
-              ◈
-            </div>
-            <div>
-              <p className="font-semibold tracking-tight text-ink">爱考据 iKaoju</p>
-              <p className="text-xs text-ink-muted">可审计研究工作台</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 text-xs">
-            <span className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 ${connectionInfo.className}`}>
-              <span className={`h-1.5 w-1.5 rounded-full ${connectionInfo.dotClass}`} aria-hidden="true" />
-              {connectionInfo.label}
-            </span>
-            <span className="hidden border-l border-rule pl-3 text-ink-muted sm:inline-flex">
-              研究工作台
-            </span>
-          </div>
-        </div>
-        <div className="mx-auto max-w-[1600px] px-4 pb-3 sm:px-6 lg:px-8">
-          <AccountPanel authRequired={authRequired} activeRunId={runId ?? null} running={running}
+      <header className="masthead">
+        {reader ? <ReaderBar panel={panel} setPanel={setPanel} reading={reading} onFocus={toggleReading}
+                              daylight={daylight} onDaylight={() => setDaylight(value => !value)} motionControl={motionControl}
+                              onEvidence={openEvidence} actions={actions} /> : <WorkflowRail state={workflow} />}
+        {!idle && <span className={connectionStatus === 'interrupted' ? 'text-xs text-stamp-amber' : 'sr-only'}>{connectionInfo.label}</span>}
+        <div id={reader ? 'reader-more' : undefined} className={reader ? 'desk-nav reader-pop reader-options' : 'desk-nav'} hidden={reader && panel !== 'more'}>
+          {reader && <>
+            <WorkflowRail state={workflow} onNavigate={key => {
+              if (key === 'compose') return handleNewTopic()
+              if (key === 'report') { setPanel(null); window.scrollTo(0, 0); return }
+              if (key === 'export') {
+                setPanel('export')
+                document.querySelector<HTMLElement>('[aria-controls="reader-export"]')?.focus()
+                return
+              }
+              document.querySelector<HTMLElement>('[aria-controls="reader-more"]')?.focus()
+              if (key === 'verify') openEvidence()
+              else setPanel('process')
+            }} />
+            <button type="button" className="quiet-action" data-testid={launchOpen ? 'reader-collapse' : 'launch-expand'}
+              aria-expanded={launchOpen} onClick={toggleLaunch}>
+              <Icon name="sliders" size={17} />{launchOpen ? '收起参数' : '修改参数'}
+            </button>
+          </>}
+          {!reader && (idle || running) && motionControl}
+          <AccountPanel authRequired={authRequired} activeRunId={runId ?? null} running={running} uploadSlot={uploadSlot}
+                        openReaderMenu={reader ? () => setPanel('more') : undefined}
                         onSignedOut={handleSignedOut}
                         shareEnabled={Boolean(options?.share_enabled)}
                         passkeyEnabled={passkeyAvailableForHost(
@@ -474,88 +595,70 @@ export default function App() {
         </div>
       </header>
 
-      {/* 方向 B（R6b-2）：报告优先 —— 页题 + 顶部状态横带 + 主列（报告）/ 页边证据栏 */}
-      <main id="main"
-            className="mx-auto max-w-[1600px] space-y-5 px-4 py-5 sm:space-y-6 sm:px-6 sm:py-6 lg:px-8">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="text-xs font-medium text-stamp-blue">当前研究</p>
-            <h1 className="mt-1 max-w-4xl text-balance font-serif text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-          {topic.trim() || '把复杂问题变成可追溯的研究结论'}
-            </h1>
-          </div>
-          <p className="hidden max-w-xs text-right text-xs leading-5 text-ink-muted lg:block">
-            先定义问题，再核验每条证据。
-          </p>
-        </div>
+      <main id="main" className={idle ? 'welcome' : result ? 'paper-spread' : 'researching'}>
+        {idle && <h1 aria-label="今天，想研究什么？"><TextEffect speedSegment={.8}>今天，想研究什么？</TextEffect></h1>}
+        {(!reader || launchOpen) && <div id="stage-compose-panel">
+          <LaunchForm
+            topic={topic || (running || !launchOpen ? lastRequest?.topic ?? '' : '')}
+            instructions={instructions}
+            profile={profile}
+            profileOptions={profileOptions}
+            running={running}
+            status={idle ? 'idle' : status}
+            onTopicChange={setTopic}
+            onInstructionsChange={setInstructions}
+            onProfileChange={setProfile}
+            onSubmit={handleSubmit}
+            onCancel={() => void cancel()}
+            collapsed={!launchOpen}
+            onToggle={toggleLaunch}
+            onNewTopic={handleNewTopic}
+            uploadSlot={setUploadSlot}
+          />
+        </div>}
+        {draftingNew && hasReport && <button type="button" className="quiet-action previous-paper" onClick={() => {
+          setDraftingNew(false)
+          setTopic(previewing ? previewTopic.current : lastRequest?.topic ?? '')
+          setInstructions(previewing ? '' : lastRequest?.instructions ?? '')
+          setLaunchOpen(false)
+          requestAnimationFrame(() => window.scrollTo(0, pagePosition.current))
+        }}><Icon name="back" size={16} />返回上份报告</button>}
+        {!idle && !reader && runStrip}
 
-        <WorkflowRail state={workflow} />
-
-        <RunStrip
-          statusInfo={statusInfo}
-          runId={runId}
-          currentActivity={currentActivity}
-          progress={progress}
-          cancelling={status === 'stopping'}
-          running={running}
-          startedAt={runStartedAt}
-          timeoutSeconds={timeoutSeconds}
-          stepsCount={steps.length}
-          tokenUsed={tokenUsed}
-          costLabel={costLabel}
-          findingsCount={findingsCount}
-          sourceCount={sourceCount}
-          finished={finished}
-          elapsedMs={elapsedMs}
-          outputUnderReview={outputUnderReview}
-          quality={quality}
-        />
-
-        {error && (
+        {!idle && error && (
           <ErrorCard error={error} lastRequest={lastRequest} running={running} onRetry={handleRetry} />
         )}
 
-        {status === 'timeout' && <TimeoutCard timeoutSeconds={timeoutSeconds} />}
+        {connectionStatus === 'interrupted' && (
+          <section className="surface-card flex flex-wrap items-center justify-between gap-3 p-4" role="status">
+            <div className="min-w-0 flex-1 basis-52 text-sm text-ink">
+              <p className="font-semibold">暂时无法获取研究进度</p>
+              <p className="mt-1 text-xs leading-5 text-ink-muted">
+                请检查网络或关闭其他研究页面。重新连接只会恢复原任务，不会重复提交。
+              </p>
+            </div>
+            <button type="button" className="secondary-button" onClick={() => runId ? reconnect() : void restoreRun()}>
+              重新连接
+            </button>
+          </section>
+        )}
+
+        {!idle && status === 'timeout' && <TimeoutCard timeoutSeconds={timeoutSeconds} approvalExpired={approvalExpired} />}
 
         {/* 需求 36：等待人类输入的交互卡片（澄清 / 计划审批；SSE 关闭后仍可提交） */}
         {interaction && (
           <InteractionPanel
+            key={interaction.interaction_id}
             card={interaction}
-            busy={interactionBusy}
+            busy={interactionBusy || status === 'stopping'}
             error={interactionError}
+            onRefresh={connectionStatus === 'closed' ? reconnect : undefined}
             onAnswer={(action, text) => void answerInteraction(action, text)}
           />
         )}
 
-        <div className="grid items-start gap-5 xl:grid-cols-[300px_minmax(0,1fr)_320px]">
-          <aside
-            id="stage-compose-panel"
-            className="min-w-0 space-y-4 xl:sticky xl:top-4"
-            aria-label="研究配置"
-          >
-            <LaunchForm
-              topic={topic}
-              instructions={instructions}
-              profile={profile}
-              profileOptions={profileOptions}
-              activeProfile={activeProfile}
-              activeProfileIndex={activeProfileIndex}
-              running={running}
-              status={status}
-              onTopicChange={setTopic}
-              onInstructionsChange={setInstructions}
-              onProfileChange={setProfile}
-              onSubmit={handleSubmit}
-              onCancel={() => void cancel()}
-              collapsed={!launchOpen}
-              onToggle={() => setLaunchOpen((open) => !open)}
-              onNewTopic={handleNewTopic}
-            />
-            {launchOpen && <BoundaryCard />}
-          </aside>
-
-          <div className="min-w-0 space-y-6">
-
+        {!idle && <div className={result ? 'reading-layout' : 'live-layout'}>
+          <div className="min-w-0">
             {/* 需求 35 R4：报告完成前渐进渲染正文（终局由下方 ReportCard 整段替换） */}
             {!result && reportPreview && (
               <ReportPreviewCard preview={reportPreview} stopping={status === 'stopping'} />
@@ -563,25 +666,17 @@ export default function App() {
 
             {result && (
               <>
-                <ReportCard
-                  result={result}
-                  runId={runId}
-                  outputUnderReview={outputUnderReview}
-                  hasReport={hasReport}
-                  copyState={copyState}
-                  exportState={exportState}
-                  pdfState={pdfState}
-                  docxState={docxState}
-                  onCopy={() => void copyReport()}
-                  onExport={() => void exportReport()}
-                  onExportPdf={() => void exportPdf()}
-                  onExportDocx={() => void exportDocx()}
-                  onCitationClick={focusCitation}
-                  shareEnabled={Boolean(options?.share_enabled)}
-                  onShare={() => { if (runId && hasReport && !outputUnderReview) setShareRunId(runId) }}
+                <ReportCard result={result} hasReport={hasReport} outputUnderReview={outputUnderReview}
+                  actions={actions} onCitationClick={reader ? focusCitation : undefined}
+                  heading={reader ? <>
+                    <div className="reader-imprint" data-testid="report-heading">
+                      {demo && <span className="reader-demo" title="演示研究报告，不代表真实研究结论">演示</span>}
+                      {runStrip}
+                      <Folio still={motionPaused || reading || Boolean(panel)} daylight={daylight} />
+                    </div>
+                    {!/^\s*#\s+\S/.test(result.report) && <h1 className="reader-title" data-long={(lastRequest?.topic.length ?? 0) > 18 || undefined}>{openingWords(lastRequest?.topic || '研究报告')}</h1>}
+                  </> : undefined}
                 />
-                <ReflectionList log={result.reflection_log} />
-                <ValidatorStats stats={result.validator_stats} depth={result.depth} />
                 {/* 需求 36 H3：报告后追问（仅开关开启、报告可用且未被审核拦截时展示） */}
                 {options?.followup_enabled && hasReport && !outputUnderReview && (
                   <FollowupPanel
@@ -597,32 +692,18 @@ export default function App() {
               <ShareModal runId={shareRunId} onClose={() => setShareRunId(null)} />
             )}
 
-            <TracePanels
-              timeline={timeline}
-              degradations={degradations}
-              eventsCount={events.length}
-              running={running}
-            />
-          </div>
-
-          <aside id="stage-verify"
-                 className="min-w-0 space-y-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:self-start xl:overflow-y-auto xl:pr-1"
-                 tabIndex={0} role="region" aria-label="证据边栏">
-            <RagStatusCard result={result} ragSources={ragSources} />
-            {result ? (
-              <>
-                <EvidenceMargin citations={result.citations} quality={quality} activeCitation={activeCitation} />
-                <SourcesList sources={result.visited_sources} />
-              </>
-            ) : (
-              <section className="surface-card p-4 text-xs leading-5 text-ink-muted">
-                证据边栏：报告完成后显示引用校验与来源清单。
-              </section>
+            {!reader && process}
+            {reader && (panel === 'process' || panel === 'evidence') && (
+              <ReaderSheet title={panel === 'process' ? '研究过程' : '引用证据'} demo={demo}
+                back={panel === 'evidence' && Boolean(activeCitation)} onClose={() => setPanel(null)}>
+                {panel === 'process' ? process : evidence}
+              </ReaderSheet>
             )}
-          </aside>
-        </div>
+          </div>
+          {!reader && evidence}
+        </div>}
       </main>
-      <footer className="border-t border-rule/70 px-4 py-6 text-center text-[11px] text-ink-muted sm:px-6 lg:px-8">
+      <footer className="colophon">
         <BeianLink />
       </footer>
     </div>

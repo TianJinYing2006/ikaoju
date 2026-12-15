@@ -41,16 +41,11 @@ export function SummaryItem({ label, value }: { label: string; value: string }) 
   )
 }
 
-export function SectionHeading({ eyebrow, title, detail }: { eyebrow: string; title: string; detail: string }) {
+export function SectionHeading({ title, detail }: { eyebrow?: string; title: string; detail: string }) {
   return (
-    <div className="flex items-end justify-between gap-4">
-      <div>
-        {/* 签名元素：一处 stamp-blue 短刻度，替代通用模板的「全大写 eyebrow」 */}
-        <span aria-hidden="true" className="mb-2 block h-[3px] w-6 rounded-full bg-stamp-blue/70" />
-        <p className="text-[11px] font-semibold text-stamp-blue">{eyebrow}</p>
-        <h2 className="mt-1 text-balance font-serif text-lg font-semibold tracking-tight text-ink">{title}</h2>
-      </div>
-      <p className="text-xs text-ink-muted">{detail}</p>
+    <div className="section-line">
+      <h2>{title}</h2>
+      <p>{detail}</p>
     </div>
   )
 }
@@ -87,7 +82,7 @@ export const TimelineItem = memo(function TimelineItem({ event }: { event: AguiE
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-3">
           <p className="truncate text-xs font-semibold text-ink">{view.title}</p>
-          <span className="shrink-0 font-mono text-[10px] text-ink-muted">{event.type}</span>
+          <span className="sr-only">{event.type}</span>
         </div>
         <p className="mt-1 text-xs leading-5 text-ink-muted">{view.detail}</p>
       </div>
@@ -125,7 +120,7 @@ export const CitationCard = memo(function CitationCard({ citation, index, active
              data-testid="citation-card" data-active={active ? 'true' : 'false'} id={`citation-${index + 1}`} tabIndex={-1}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className="font-mono text-[10px] text-ink-muted">#{index + 1}</span>
+          <span className="font-mono text-[10px] text-ink-muted">#{index + 1}{citation.finding_id ? ` · 来源 ${citation.finding_id}` : ''}</span>
           <span className={`rounded-md px-2 py-1 text-[10px] font-semibold ${badgeTone}`}>
             {verdictLabel}
           </span>
@@ -145,11 +140,11 @@ export const CitationCard = memo(function CitationCard({ citation, index, active
             </span>
           )}
         </div>
-        {citation.quote && (
-          <blockquote className="mt-3 max-h-36 overflow-y-auto whitespace-pre-wrap border-l-2 border-stamp-blue/40 bg-stamp-blue/[0.04] px-3 py-2 text-xs leading-5 text-ink-muted" data-testid="citation-quote">
+        {citation.quote ? (
+          <blockquote tabIndex={0} className="mt-3 max-h-36 overflow-y-auto whitespace-pre-wrap border-l-2 border-stamp-blue/40 bg-stamp-blue/[0.04] px-3 py-2 text-xs leading-5 text-ink-muted" data-testid="citation-quote">
             {citation.quote}
           </blockquote>
-        )}
+        ) : <p className="mt-2 text-xs text-stamp-amber">未提供原文片段</p>}
         {citation.note && <p className="mt-2 text-xs leading-5 text-ink-muted">{citation.note}</p>}
       </div>
     </article>

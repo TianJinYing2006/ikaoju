@@ -43,6 +43,57 @@ export function citationVerdict(citation: CitationResult): CitationVerdict {
   return 'refuted'
 }
 
+/** 与校验器的中文句界对齐。连续标记共享前句，不允许仅按末尾几个字匹配。 */
+function markerClaim(preceding: string): string {
+  const pieces = preceding.split(/\[来源:[^\]\n]*\]/)
+  let text = pieces.pop()?.trimEnd() ?? ''
+  while (!text && pieces.length) text = pieces.pop()!.trimEnd()
+  const sentences = text.replace(/[。！？；]+$/, '').trimEnd().split(/[。！？；\n]/)
+  return sentences.pop()!.trim().replace(/\s+/g, ' ')
+}
+
+/** 正文编号指发现，不是裁决行号。只为「编号 + 完整论断」两侧都唯一的标记提供入口。 */
+export function citationLocator(citations: CitationResult[], report?: string) {
+  const rows = new Map<string, number | null>()
+  citations.forEach((citation, index) => {
+    if (!citation.finding_id || !citation.claim) return
+    const claim = citation.claim.trim().replace(/[。！？；]+$/, '').trimEnd().replace(/\s+/g, ' ')
+    const key = `${citation.finding_id}:${claim}`
+    rows.set(key, rows.has(key) ? null : index + 1)
+  })
+
+  // 非论断被过滤后仍留在展示正文中，不能由一条裁决反推只有一处引用。
+  // 按全文（含长报告尚未展开部分）计数；Markdown 与可见文本无法对齐时宁可不跳。
+  const occurrences = new Map<string, number>()
+  if (rows.size && report) {
+    let previousEnd = 0
+    let claim = ''
+    for (const marker of report.matchAll(/\[来源:\s*([^\]\n]+)\]/g)) {
+      const between = report.slice(previousEnd, marker.index)
+      if (between.trim()) claim = markerClaim(between.replace(/[*_`]/g, ''))
+      previousEnd = marker.index + marker[0].length
+      for (const part of marker[1].split(/[,，]/)) {
+        const id = /^(\d+)(?:\s*·.*)?$/.exec(part.trim())?.[1]
+        if (!id || !claim) continue
+        const key = `${id}:${claim}`
+        occurrences.set(key, (occurrences.get(key) ?? 0) + 1)
+      }
+    }
+  }
+  const legacyReport = !citations.some(citation => citation.finding_id)
+  return (id: string, preceding: string, legacy: boolean): number | null => {
+    // 演示和旧报告的 [1] 没有 finding_id；仅这种格式允许按行号访问。
+    if (legacy) {
+      const number = Number(id)
+      return legacyReport && number > 0 && number <= citations.length ? number : null
+    }
+    const claim = markerClaim(preceding)
+    const key = `${id}:${claim}`
+    if (!claim || (report !== undefined && occurrences.get(key) !== 1)) return null
+    return rows.get(key) ?? null
+  }
+}
+
 export function filterCitations(citations: CitationResult[], filter: CitationFilter): CitationResult[] {
   if (filter === 'all') return citations
   return citations.filter((citation) => citationVerdict(citation) === filter)

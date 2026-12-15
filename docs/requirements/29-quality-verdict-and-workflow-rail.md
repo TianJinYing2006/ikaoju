@@ -176,6 +176,18 @@
 
 ## 10. 变更记录
 
+### 2026-12-15 · [#404](https://github.com/TianJinYing2006/ikaoju/issues/404) 蓝墨书页与引文校注
+
+本次迭代替代 §3、§5 的常驻阶段栏和报告卡布局，保留原有质量判定。阅读时只保留一个主栏；章节、核对、导出与运行记录可按需展开。任务完成不代表校验通过，报告可用性仍依照[需求 173](173-report-availability.md)。
+
+- 入口：`web/frontend/src/App.tsx:553`、`web/frontend/src/features/report/Reader.tsx:171`。未完成状态保留取消、重连和人工确认；报告审核期间不提供正文或导出。预算耗尽不显示为正常完成。
+- 阅读：`web/frontend/src/components/ReportView.tsx:87`。按具体引用标记高亮前句，允许跨加粗节点；正文编号与证据行位置不等价，匹配有歧义时不提供跳转。关闭抽屉返回被点中的标记，不改变正文、来源或校验结果。
+- 布局与降级：`web/frontend/src/features/report/reader.css:367` 为短导语后的正文预留书页空间。支持暂停、减少动态效果和无需画布的静态回退。动效组件仅随前端构建分发，署名及许可见 `web/frontend/public/motion-licenses.txt`。
+- 验收：用 `e2e/responsive.spec.ts` 和 `e2e/faults.spec.ts` 覆盖窄屏、短导语、键盘、同号引文与中断恢复。演示回放只在本机确认演示模式后读取已完成的报告，不用演示数据证明研究质量。Linux 视觉基线由 CI 实际渲染并复核。
+- 回滚：撤销此 PR 的前端改动并重新构建；无需修改数据库、模型配置或后端协议。
+
+### 历史变更
+
 | 日期 | 类型 | 原因 | 改动摘要 | 关联 PR/commit |
 |---|---|---|---|---|
 | 2026-10-08 | 新增 | 需求 28 实测「112 条引用全未校验却走到 done」暴露呈现缺陷；页面缺流程定位 | 质量判定模型 + 阶段栏 + `retryable` 修复 + vitest 基础设施 | 待开（本地 commit `addfd37`，分支 `feat/29-ui-quality-and-workflow`） |

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-import { settleRun } from './helpers'
+import { openEvidence, openExports, settleRun } from './helpers'
 
 /** 窄屏流程回归（验收点④）：登录 / 上传 / 历史预览 / 长报告。
  *
@@ -123,10 +123,13 @@ test.describe('窄屏流程回归', () => {
     await page.click('button[type="submit"]')
     await expect(page.getByTestId('report-heading')).toBeVisible({ timeout: 90_000 })
 
-    // 引用核查：页边证据栏在窄屏落到报告下方，仍必须可见
+    // 窄屏从工具栏拉出证据，再返回原文打开导出。
+    await openEvidence(page)
     const evidence = page.locator('section[aria-label="引用证据"]')
     await expect(evidence).toBeVisible()
     await expect(evidence).toContainText('引用校验')
+    await page.getByRole('button', { name: '关闭', exact: true }).click()
+    await openExports(page)
 
     // 导出 / 复制按钮会换行 —— 换行到视野外是「布局不溢出」查不出的典型窄屏故障。
     // 刻意不断言「分享」：它受后端 `options.share_enabled` 开关控制，DR_DEMO 下未开启。

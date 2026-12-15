@@ -1,5 +1,6 @@
 /** 展示逻辑（R4a：从 App.tsx 迁出，纯函数 + 词表，行为不变）。 */
 import { formatDuration, formatNumber } from './format'
+import { stopOutcome } from './progress'
 import type { ConnectionStatus, StreamStatus } from '../hooks/useResearchStream'
 import type { QualityTone } from './quality'
 import type {
@@ -57,6 +58,7 @@ export function statusPresentation(status: StreamStatus) {
     done: { label: '研究完成', className: 'border-stamp-green/30 bg-stamp-green/10 text-stamp-green' },
     cancelled: { label: '已取消', className: 'border-stamp-amber/30 bg-stamp-amber/10 text-stamp-amber' },
     timeout: { label: '已到时限停止', className: 'border-stamp-amber/30 bg-stamp-amber/10 text-stamp-amber' },
+    budget_exceeded: { label: '已达预算上限，研究停止', className: 'border-stamp-amber/30 bg-stamp-amber/10 text-stamp-amber' },
     error: { label: '运行失败', className: 'border-stamp-red/30 bg-stamp-red/10 text-rose-200' },
   }[status]
 }
@@ -67,6 +69,7 @@ export function connectionPresentation(status: ConnectionStatus) {
     connecting: { label: '连接中', className: 'border-stamp-blue/30 bg-stamp-blue/10 text-stamp-blue', dotClass: 'animate-pulse bg-stamp-blue' },
     live: { label: '实时连接', className: 'border-stamp-green/30 bg-stamp-green/10 text-stamp-green', dotClass: 'bg-stamp-green' },
     reconnecting: { label: '正在重连', className: 'border-stamp-amber/30 bg-stamp-amber/10 text-stamp-amber', dotClass: 'animate-pulse bg-stamp-amber' },
+    interrupted: { label: '连接中断', className: 'border-stamp-amber/30 bg-stamp-amber/10 text-stamp-amber', dotClass: 'bg-stamp-amber' },
     closed: { label: '连接已关闭', className: 'border-rule bg-rule/30 text-ink-muted', dotClass: 'bg-ink-muted/50' },
   }[status]
 }
@@ -104,7 +107,13 @@ export function eventPresentation(event: AguiEvent) {
     }
     case 'RUN_FINISHED': {
       const runFinished = event as RunFinishedEvent
-      return { icon: '■', iconClass: runFinished.cancelled ? 'border-stamp-amber/30 bg-stamp-amber/10 text-stamp-amber' : 'border-stamp-green/30 bg-stamp-green/10 text-stamp-green', title: runFinished.cancelled ? '研究已在安全边界停止' : '研究已完成', detail: `${formatNumber(runFinished.token_used)} token · ${runFinished.degradation_count} 项降级` }
+      const stop = stopOutcome(runFinished)
+      return {
+        icon: '■',
+        iconClass: stop ? statusPresentation(stop).className : statusPresentation('done').className,
+        title: stop === 'cancelled' ? '研究已在安全边界停止' : stop ? statusPresentation(stop).label : '研究已完成',
+        detail: `${formatNumber(runFinished.token_used)} token · ${runFinished.degradation_count} 项降级`,
+      }
     }
     case 'RUN_ERROR':
       return { icon: '×', iconClass: 'border-stamp-red/30 bg-rose-300/[0.07] text-rose-200', title: '研究运行失败', detail: String(event.message ?? '未知错误') }

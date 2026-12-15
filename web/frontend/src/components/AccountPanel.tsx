@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import AuthGate from '../features/auth/AuthGate'
 import LandingPage from '../features/landing/LandingPage'
 import HistoryPanel from '../features/history/HistoryPanel'
@@ -17,6 +18,7 @@ import HelpModal from './HelpModal'
 import PasswordConfirmModal from './PasswordConfirmModal'
 import SecurityPanel from './SecurityPanel'
 import { SkeletonRows } from './ui'
+import { Icon } from './Scenery'
 
 /** 写跨标签页会话变更标记；localStorage 不可用（隐私模式）时静默降级。 */
 function broadcastSessionChanged(): void {
@@ -29,7 +31,13 @@ function broadcastSessionChanged(): void {
   notifySessionChanged(storage)
 }
 
+function UploadPlacement({ slot, children }: { slot?: HTMLElement | null; children: React.ReactElement }) {
+  return slot ? createPortal(children, slot) : children
+}
+
 type Props = {
+  openReaderMenu?: () => void
+  uploadSlot?: HTMLElement | null
   authRequired: boolean
   activeRunId: string | null
   running: boolean
@@ -49,7 +57,7 @@ type Props = {
  * - 未开启鉴权时保持匿名可用（历史/上传仍可用，配额由后端按匿名口径返回）。
  */
 export default function AccountPanel({
-  authRequired, activeRunId, running, shareEnabled = false, passkeyEnabled = false,
+  authRequired, activeRunId, running, shareEnabled = false, passkeyEnabled = false, uploadSlot, openReaderMenu,
   onSignedOut,
 }: Props) {
   // 验收点③ 切片 S1（会话域 state）：会话探测与未登录访客分流已抽到
@@ -74,6 +82,43 @@ export default function AccountPanel({
     securityOpen, setSecurityOpen,
     clear: clearBarUi,
   } = useAccountBarUi()
+
+  const bar = useRef<HTMLDivElement>(null)
+  const hasDrawer = historyOpen || kbOpen || securityOpen
+  const restoreDrawerFocus = useRef<HTMLButtonElement | null>(null)
+  const closeDrawer = useCallback(() => {
+    restoreDrawerFocus.current = bar.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]') ?? null
+    setHistoryOpen(false)
+    setKbOpen(false)
+    setSecurityOpen(false)
+  }, [setHistoryOpen, setKbOpen, setSecurityOpen])
+  // 仅在子面板真的卸载、父菜单恢复可见后归焦，避免定时回调抢走下一次操作。
+  useLayoutEffect(() => {
+    if (!hasDrawer) {
+      restoreDrawerFocus.current?.focus({ preventScroll: true })
+      restoreDrawerFocus.current = null
+    } else if (bar.current?.closest('.reader-options')) {
+      bar.current.querySelector<HTMLButtonElement>('.drawer-close')?.focus({ preventScroll: true })
+    }
+  }, [hasDrawer])
+  useEffect(() => {
+    if (!hasDrawer) return
+    const close = () => { setHistoryOpen(false); setKbOpen(false); setSecurityOpen(false) }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      closeDrawer()
+    }
+    const outside = (event: PointerEvent) => {
+      if (!bar.current?.contains(event.target as Node) && !document.querySelector('[aria-modal="true"]')) close()
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', outside)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', outside)
+    }
+  }, [hasDrawer, closeDrawer, setHistoryOpen, setKbOpen, setSecurityOpen])
 
   // 需求 25：帮助中心 / 站内反馈
   // 验收点③ 切片 S10：帮助 / 反馈 / 分享管理已抽到 `features/support/SupportModals.tsx`。
@@ -297,53 +342,50 @@ export default function AccountPanel({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-start gap-2 text-xs sm:justify-end" data-testid="account-panel">
+    <div ref={bar} className="desk-tools" data-testid="account-panel">
       {quotaLine && (
-        <span className="rounded-full border border-rule bg-rule/30 px-3 py-1.5 tabular-nums text-ink-muted"
+        <span className="tabular-nums text-ink-muted"
               data-testid="quota-chip">
           {quotaLine}
         </span>
       )}
-      <button type="button" className="rounded-full border border-rule px-3 py-1.5 text-ink hover:border-stamp-blue/50"
-              onClick={() => setHistoryOpen((open) => !open)} data-testid="history-toggle">
-        历史任务
+      <button type="button" className="nav-action" aria-label="历史任务" title="历史任务" aria-expanded={historyOpen}
+              onClick={() => { setKbOpen(false); setSecurityOpen(false); setHistoryOpen(open => !open) }} data-testid="history-toggle">
+        <Icon name="history" /><span>历史研究</span>
       </button>
-      {/* R7（审计 U1）：输入框改 sr-only —— 视觉隐藏但**可 Tab 聚焦、可键盘激活**；
-          焦点环画在 label 上（focus-within），鼠标点击路径不变。 */}
-      <label className="cursor-pointer rounded-full border border-rule px-3 py-1.5 text-ink hover:border-stamp-blue/50 focus-within:ring-2 focus-within:ring-stamp-blue/40"
-             title="支持 PDF / Word / PPT / Excel / Markdown / 文本 / HTML">
-        上传文档
-        <input type="file" multiple className="sr-only"
+      <UploadPlacement slot={uploadSlot}>
+        <label className="nav-action attach-nav" title="上传文档（PDF / Word / PPT / Excel / Markdown / 文本 / HTML）">
+        <Icon name="upload" /><span className={openReaderMenu && !uploadSlot ? '' : 'sr-only'}>上传文档</span>
+        <input id="document-upload" type="file" multiple className="sr-only"
                accept=".pdf,.docx,.pptx,.xlsx,.md,.markdown,.txt,.text,.html,.htm"
                data-testid="rag-upload-input"
                onChange={(event) => {
                  if (event.target.files?.length) {
+                   setHistoryOpen(false)
+                   setSecurityOpen(false)
                    setKbOpen(true)
+                   openReaderMenu?.()
                    void addFiles(event.target.files)
                  }
                  event.target.value = ''
                }} />
-      </label>
-      <button type="button" className="rounded-full border border-rule px-3 py-1.5 text-ink hover:border-stamp-blue/50"
-              onClick={() => { setKbOpen((open) => !open); void refreshSideData() }} data-testid="kb-toggle">
-        知识库 {docs ? `${docs.length} 篇` : docsError ? '不可用' : '…'}
+        </label>
+      </UploadPlacement>
+      <button type="button" className="nav-action" title="知识库" aria-label="知识库" aria-expanded={kbOpen}
+              onClick={() => { setHistoryOpen(false); setSecurityOpen(false); setKbOpen(open => !open); if (!kbOpen) void refreshSideData() }} data-testid="kb-toggle">
+        <Icon name="book" /><span>知识库</span>
       </button>
       {user && (
-        <button type="button" className="rounded-full border border-rule px-3 py-1.5 text-ink hover:border-stamp-blue/50"
-                onClick={() => setSecurityOpen((open) => !open)} data-testid="security-toggle">
+        <button type="button" className="quiet-action" aria-expanded={securityOpen}
+                onClick={() => { setHistoryOpen(false); setKbOpen(false); setSecurityOpen(open => !open) }} data-testid="security-toggle">
           会话与安全
         </button>
       )}
-      {/* 需求 25：帮助中心（所有人可达）；反馈（登录用户；本地未开鉴权时也可用） */}
-      <button type="button" className="rounded-full border border-rule px-3 py-1.5 text-ink hover:border-stamp-blue/50"
-              onClick={() => setHelpOpen(true)} data-testid="help-toggle">
-        帮助
-      </button>
+      <button type="button" className="icon-action" aria-label="帮助" title="帮助中心"
+              onClick={() => setHelpOpen(true)} data-testid="help-toggle"><Icon name="help" size={20} />{openReaderMenu && '帮助'}</button>
       {(user || !authRequired) && (
-        <button type="button" className="rounded-full border border-rule px-3 py-1.5 text-ink hover:border-stamp-blue/50"
-                onClick={() => setFeedbackOpen(true)} data-testid="feedback-toggle">
-          反馈
-        </button>
+        <button type="button" className="icon-action" aria-label="反馈" title="反馈"
+                onClick={() => setFeedbackOpen(true)} data-testid="feedback-toggle"><Icon name="note" size={18} />{openReaderMenu && '反馈'}</button>
       )}
       {user && shareEnabled && (
         <button type="button" className="rounded-full border border-rule px-3 py-1.5 text-ink hover:border-stamp-blue/50"
@@ -366,10 +408,9 @@ export default function AccountPanel({
           <button type="button" className="text-stamp-red/80 hover:text-stamp-red"
                   onClick={() => void deleteAccount()} data-testid="delete-account">注销</button>
         </>
-      ) : (
-        <span className="text-ink-muted">未登录（本地模式）</span>
-      )}
-
+      ) : null}
+      {hasDrawer && <button type="button" className="drawer-close icon-action" aria-label={historyOpen ? '收起历史研究' : kbOpen ? '收起知识库' : '收起安全设置'}
+        onClick={closeDrawer}><Icon name="close" /></button>}
       <HistoryPanel key={historyEpoch} open={historyOpen} shareEnabled={shareEnabled} />
 
       {kbOpen && (

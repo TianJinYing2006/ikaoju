@@ -1,12 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { csrfHeaders, httpError, toStructuredError } from '../lib/api'
-import {
-  applyInteractionEvent,
-  cardFromEvent,
-  interactionFromSnapshot,
-  isInteractionEvent,
-} from '../lib/hitl'
-import { applyEvent, computeProgress, emptySummary, type ProgressSummary } from '../lib/progress'
+import { applyInteractionEvent, interactionFromSnapshot, isInteractionEvent } from '../lib/hitl'
+import { applyEvent, computeProgress, emptySummary, snapshotStop, stopOutcome, type ProgressSummary, type StopOutcome } from '../lib/progress'
 import { applyReportEvent } from '../lib/reportPreview'
 import { ACTIVE_RUN_KEY, clearSignedOutStorage, IDLE_RUN_STATE } from '../lib/sessionReset'
 import {
@@ -28,11 +23,16 @@ export type StreamStatus =
   | 'running'
   | 'stopping'
   | 'done'
-  /** P1-2：到时限被闸停 —— 既不是「完成」也不是「用户取消」，单独一态 */
-  | 'timeout'
-  | 'cancelled'
+  /** 保持用户取消、时限停止、预算停止三态独立。 */
+  | StopOutcome
   | 'error'
-export type ConnectionStatus = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'closed'
+export type ConnectionStatus = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'interrupted' | 'closed'
+
+type RunSnapshot = Parameters<typeof snapshotStop>[0] & {
+  interaction?: InteractionView | null
+  elapsed_seconds?: number
+  event_count?: number
+}
 
 /** 本标签页最近一次 run 的会话存储键由 `lib/sessionReset` 统一登记（审计 #328）。
 
@@ -62,7 +62,7 @@ function clearStoredRun(): void {
   }
 }
 
-export function useResearchStream() {
+export function useResearchStream(previewRun?: string) {
   const [runId, setRunId] = useState<string | null>(null)
   const [events, setEvents] = useState<AguiEvent[]>([])
   const [status, setStatus] = useState<StreamStatus>('idle')
@@ -84,39 +84,78 @@ export function useResearchStream() {
   const sourceRef = useRef<EventSource | null>(null)
   const summaryRef = useRef<ProgressSummary>(emptySummary())
   const terminalRef = useRef(false)
-  // 需求 36：等待态标记 —— 服务端按 TBD-6 在卡片回放后主动关流，不是断线
-  const awaitingRef = useRef(false)
   const interactionRef = useRef<InteractionCard | null>(null)
-  const seenEventIdsRef = useRef(new Set<string>())
-  // 本页是否手动发起过研究：防止「恢复上一场运行」的异步请求抢在手动发起之后回填
-  const manualStartRef = useRef(false)
+  const [approvalExpired, setApprovalExpired] = useState(false)
+  // 每一代运行独占网络请求。登出、卸载、切换时中止旧请求；跨 await 写状态前再检查信号。
+  const viewRef = useRef<AbortController | null>(null)
+  // 帧号严格递增；只需记住最后一个成功消费的 id，无需保存每个 delta 的 id。
+  const cursorRef = useRef(-1)
 
   const closeSource = useCallback(() => {
     sourceRef.current?.close()
     sourceRef.current = null
   }, [])
 
-  useEffect(() => closeSource, [closeSource])
-
-  const attachStream = useCallback((nextRunId: string) => {
+  const disposeView = useCallback(() => {
+    viewRef.current?.abort()
+    viewRef.current = null
     closeSource()
-    // 新流（含刷新回放）从头累加：清空旧运行的进度摘要与正文预览
-    summaryRef.current = emptySummary()
-    setSummary(summaryRef.current)
+  }, [closeSource])
+  useEffect(() => disposeView, [disposeView])
+
+  const beginView = useCallback(() => {
+    disposeView()
+    const controller = new AbortController()
+    viewRef.current = controller
+    setInteractionBusy(false)
+    setFollowupBusy(false)
+    return controller.signal
+  }, [disposeView])
+
+  const updateCard = useCallback((card: InteractionCard | null) => {
+    interactionRef.current = card
+    setInteraction(card)
+    setInteractionError(null)
+  }, [])
+
+  const finish = useCallback((outcome: 'done' | 'error' | StopOutcome, failure: StructuredError | null = null) => {
+    terminalRef.current = true
+    closeSource()
+    updateCard(null)
     setReportPreview('')
-    const source = new EventSource(`/api/research/${nextRunId}/stream`)
+    setStatus(outcome)
+    setConnectionStatus('closed')
+    setError(failure)
+    summaryRef.current = { ...summaryRef.current, outcome: outcome === 'done' ? 'finished' : outcome }
+    setSummary(summaryRef.current)
+  }, [closeSource, updateCard])
+
+  const attachStream = useCallback((nextRunId: string, continuation = false) => {
+    closeSource()
+    setConnectionStatus('connecting')
+    if (!continuation) {
+      cursorRef.current = -1
+      summaryRef.current = emptySummary()
+      setSummary(summaryRef.current)
+      setReportPreview('')
+      setApprovalExpired(false)
+    }
+    const after = cursorRef.current >= 0 ? `?last_event_id=${cursorRef.current}` : ''
+    const url = `/api/research/${encodeURIComponent(nextRunId)}`
+    const source = new EventSource(`${url}/stream${after}`)
     sourceRef.current = source
+    const current = () => sourceRef.current === source && !terminalRef.current
 
     const handleEvent = (rawEvent: Event) => {
+      if (!current()) return
       const message = rawEvent as MessageEvent<string>
-      if (message.lastEventId) {
-        if (seenEventIdsRef.current.has(message.lastEventId)) return
-        seenEventIdsRef.current.add(message.lastEventId)
-      }
+      const id = message.lastEventId ? Number(message.lastEventId) : null
+      if (id !== null && id <= cursorRef.current) return
 
       try {
         const parsed: unknown = JSON.parse(message.data)
         if (!isAguiEvent(parsed)) throw new Error('未知事件类型')
+        if (id !== null && Number.isSafeInteger(id)) cursorRef.current = id
 
         // 需求 35 R4：正文增量/重置只进预览缓冲，不进 events（时间线/计数保持活动语义）
         if (parsed.type === 'REPORT_DELTA' || parsed.type === 'REPORT_RESET') {
@@ -127,75 +166,87 @@ export function useResearchStream() {
         // 需求 36：交互卡片/回答/过期/追问不进时间线 —— 卡片本身就是 UI；
         // 卡片状态经回放逐事件重建（断线重连/刷新恢复同一路径）。
         if (isInteractionEvent(parsed)) {
-          if (parsed.type === 'CLARIFY_REQUESTED' || parsed.type === 'PLAN_PROPOSED') {
-            const card = cardFromEvent(parsed)
-            interactionRef.current = card
-            setInteraction(card)
-            awaitingRef.current = Boolean(card)
-          } else if (
-            parsed.type === 'CLARIFY_ANSWERED' ||
-            parsed.type === 'PLAN_DECISION' ||
-            parsed.type === 'CLARIFY_EXPIRED' ||
-            parsed.type === 'PLAN_EXPIRED'
-          ) {
-            const next = applyInteractionEvent(interactionRef.current, parsed)
-            interactionRef.current = next
-            setInteraction(next)
-            if (!next) awaitingRef.current = false
-          }
+          const card = applyInteractionEvent(interactionRef.current, parsed)
+          if (card !== interactionRef.current) updateCard(card)
           return
         }
 
         setEvents((previous) => [...previous, parsed])
-        summaryRef.current = applyEvent(summaryRef.current, parsed)
-        setSummary(summaryRef.current)
-
         if (parsed.type === 'RUN_FINISHED') {
           const finished = parsed as RunFinishedEvent
-          terminalRef.current = true
-          setResult(finished.result)
-          setStatus(
-            finished.cancelled
-              ? 'cancelled'
-              : finished.stop_reason === 'timeout'
-                ? 'timeout'
-                : 'done',
-          )
-          setConnectionStatus('closed')
-          source.close()
+          setResult(finished.result ?? null)
+          finish(stopOutcome(finished) ?? 'done')
         } else if (parsed.type === 'RUN_ERROR') {
-          terminalRef.current = true
-          setError(toStructuredError(parsed, 'run_error', '研究运行失败，可调整参数后重试'))
-          setStatus('error')
-          setConnectionStatus('closed')
-          source.close()
+          finish('error', toStructuredError(parsed, 'run_error', '研究运行失败，可调整参数后重试'))
+        } else {
+          summaryRef.current = applyEvent(summaryRef.current, parsed)
+          setSummary(summaryRef.current)
         }
       } catch (eventError) {
-        terminalRef.current = true
-        setError(toStructuredError(eventError, 'event_parse_failed', '事件解析失败，请刷新页面后重试'))
-        setStatus('error')
-        setConnectionStatus('closed')
-        source.close()
+        finish('error', toStructuredError(eventError, 'event_parse_failed', '事件解析失败，请刷新页面后重试'))
       }
     }
 
     for (const eventType of AGUI_EVENT_TYPES) {
       source.addEventListener(eventType, handleEvent)
     }
-    source.onopen = () => setConnectionStatus('live')
-    source.onerror = () => {
-      if (terminalRef.current) return
-      // 需求 36：等待态（卡片回放后服务端关流）不是断线，不显示「重连中」
-      setConnectionStatus(awaitingRef.current ? 'closed' : 'reconnecting')
+    let opened = false
+    let generation = 0
+    source.onopen = () => {
+      if (!current()) return
+      opened = true
+      generation++
+      setConnectionStatus('live')
     }
-  }, [closeSource])
+    source.onerror = async () => {
+      if (!current()) return
+      // 等待态 EOF 是服务端主动关流。仅修改徽标不足以阻止浏览器每几秒重开连接。
+      const waiting = interactionRef.current
+      const closed = source.readyState === EventSource.CLOSED
+      if (waiting) source.close()
+      setConnectionStatus(waiting ? 'closed' : closed ? 'interrupted' : 'reconnecting')
+      // 未握手的网络故障交由浏览器重试；永久关闭（如 429）只提供手动重连。
+      if (!opened && !closed) return
+      opened = false
+      const attempt = ++generation
+      const active = () => current() && generation === attempt
+      try {
+        const response = await fetch(url, { signal: viewRef.current?.signal })
+        if (!active()) return
+        if (response.status === 404) {
+          if (nextRunId !== previewRun) clearStoredRun()
+          finish('error', toStructuredError('任务已不可用', 'run_id_not_found', '请检查任务历史或开启新研究'))
+          return
+        }
+        if (!response.ok) return
+        const snapshot = (await response.json()) as RunSnapshot
+        if (!active()) return
+        const stopped = snapshotStop(snapshot)
+        if (stopped) {
+          setApprovalExpired(snapshot.stop_reason === 'approval_expired')
+          finish(stopped, stopped === 'error'
+            ? toStructuredError('研究已中断', 'run_error', '请查看任务历史或重新提交')
+            : null)
+        } else if (waiting && !snapshot.interaction) {
+          // 另一标签页已回答/已过期：不让旧卡继续提交，也不假造回答或报告。
+          updateCard(null)
+          setConnectionStatus('interrupted')
+        } else if (snapshot.status === 'finished' && snapshot.event_count === 0) {
+          // 事件明细的保留期可能短于报告；空流不再无限重连。
+          finish('error', toStructuredError('事件记录已过期', 'replay_unavailable', '请在任务历史中查看已有报告'))
+        }
+      } catch {
+        // 网络仍不可用：保留浏览器重连或手动入口，不丢弃恢复点。
+      }
+    }
+  }, [closeSource, finish, updateCard, previewRun])
 
   const start = useCallback(async (
     topic: string,
     instructions: string,
     profile: string,
   ) => {
-    manualStartRef.current = true
+    const signal = beginView()
     // R3（审计 U11）：启动失败不得摧毁上一份报告 —— 先记录当前视图，
     // 只有 POST 成功才清空并挂新流；失败时保留原状态与 sessionStorage 恢复点。
     const hadPrevious = runId !== null
@@ -207,6 +258,7 @@ export function useResearchStream() {
 
     try {
       const response = await fetch('/api/research', {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
         body: JSON.stringify({
@@ -218,133 +270,151 @@ export function useResearchStream() {
       if (!response.ok) throw await httpError(response, 'start_failed', '启动研究失败')
       const { run_id: nextRunId } = (await response.json()) as { run_id: string }
 
-      closeSource()
+      if (signal.aborted) return false
+      if (typeof nextRunId !== 'string' || !nextRunId.trim()) throw new Error('未收到有效任务编号')
       terminalRef.current = false
-      awaitingRef.current = false
-      interactionRef.current = null
-      setInteraction(null)
-      setInteractionError(null)
+      updateCard(null)
       setFollowups([])
       setFollowupError(null)
-      seenEventIdsRef.current.clear()
       setEvents([])
       setResult(null)
       setRunId(nextRunId)
       setStatus('running')
       storeRun(nextRunId)
       attachStream(nextRunId)
+      return true
     } catch (startError) {
-      if (!hadPrevious) closeSource()
-      setConnectionStatus(hadPrevious ? previousConnection : 'closed')
+      if (signal.aborted) return false
+      setConnectionStatus(hadPrevious || previousConnection === 'interrupted' ? previousConnection : 'closed')
       setStatus(hadPrevious ? previousStatus : 'error')
       setError(toStructuredError(startError, 'start_failed', '启动研究失败'))
+      return false
     }
-  }, [attachStream, closeSource, connectionStatus, runId, status])
+  }, [attachStream, beginView, connectionStatus, runId, status, updateCard])
 
-  /** 刷新后恢复：读 sessionStorage 的 run_id → 快照确认存在 → 从 0 回放全部帧。
-
-  可恢复：进程存活期间产生的**全部**事件帧（后端 `_frames` 内存保留，事件 id = 帧下标），
-  **终局后同样保留** ⇒ 刷新仍能回看最终报告或错误卡。
-  不可恢复：后端进程重启（D-19 内存态、不做持久化）⇒ 快照 404，清存储回 idle；
-  关标签页后在新标签打开也恢复不了（sessionStorage 按标签页隔离，D-19 明确接受该代价）。 */
-  const resume = useCallback(async (): Promise<{ runId: string; elapsedSeconds: number } | null> => {
-    if (manualStartRef.current) return null
-    const stored = readStoredRun()
+  /** 刷新先检查快照，仅当前请求的 404 可以删除恢复点；临时错误保留重连入口。 */
+  const resume = useCallback(async (): Promise<{ runId: string; elapsedSeconds: number; topic?: string } | null> => {
+    const stored = previewRun ?? readStoredRun()
     if (!stored) return null
+    const signal = beginView()
+    setConnectionStatus('connecting')
     try {
-      const response = await fetch(`/api/research/${stored}`)
-      if (!response.ok) {
+      const response = await fetch(`/api/research/${encodeURIComponent(stored)}`, { signal })
+      if (signal.aborted) return null
+      if (response.status === 404) {
+        if (previewRun) {
+          finish('error', toStructuredError('本地演示已失效', 'replay_unavailable', '请返回工作台'))
+          return null
+        }
         clearStoredRun()
+        setConnectionStatus('idle')
         return null
       }
-      const snapshot = (await response.json()) as {
-        elapsed_seconds?: number
-        interaction?: InteractionView | null
+      if (!response.ok) {
+        setConnectionStatus('interrupted')
+        return null
       }
-      if (manualStartRef.current) return null
+      const snapshot = (await response.json()) as RunSnapshot & { topic?: string }
+      if (signal.aborted) return null
+      if (previewRun && (snapshot.status !== 'finished' || snapshot.has_report !== true || snapshot.stop_reason !== 'completed')) {
+        finish('error', toStructuredError('只能预览已完成的演示报告', 'replay_unavailable', '请返回工作台'))
+        return null
+      }
       terminalRef.current = false
-      seenEventIdsRef.current.clear()
       setEvents([])
       setResult(null)
       setError(null)
-      // 需求 36：恢复等待态卡片（刷新页面后仍能看到并回答）
-      const restoredCard = interactionFromSnapshot(snapshot.interaction)
-      interactionRef.current = restoredCard
-      setInteraction(restoredCard)
-      awaitingRef.current = Boolean(restoredCard)
+      updateCard(interactionFromSnapshot(snapshot.interaction))
       setRunId(stored)
       setStatus('running')
-      setConnectionStatus('connecting')
       attachStream(stored)
-      return { runId: stored, elapsedSeconds: Number(snapshot.elapsed_seconds) || 0 }
+      return { runId: stored, elapsedSeconds: Number(snapshot.elapsed_seconds) || 0, topic: snapshot.topic }
     } catch {
-      // 网络错误：保留存储（可能只是临时断开），本次不恢复
+      if (!signal.aborted) setConnectionStatus('interrupted')
       return null
     }
-  }, [attachStream])
+  }, [attachStream, beginView, finish, previewRun, updateCard])
+
+  const reconnect = useCallback(() => {
+    if (runId && !terminalRef.current) attachStream(runId, true)
+  }, [attachStream, runId])
 
   const cancel = useCallback(async () => {
-    if (!runId || terminalRef.current) return
+    const signal = viewRef.current?.signal
+    if (!runId || !signal || terminalRef.current || status !== 'running') return
     setError(null)
     setStatus('stopping')
     try {
-      const response = await fetch(`/api/research/${runId}/cancel`, {
+      const response = await fetch(`/api/research/${encodeURIComponent(runId)}/cancel`, {
+        signal,
         method: 'POST',
         headers: csrfHeaders(),
       })
       if (!response.ok) throw await httpError(response, 'cancel_failed', '取消请求失败')
+      if (signal.aborted || terminalRef.current) return
+      // 仅 POST 成功并不等于已经停止；等待态之前已关流，需要再拉一次尾部/快照。
+      if (interactionRef.current || sourceRef.current?.readyState === EventSource.CLOSED) {
+        updateCard(null)
+        attachStream(runId, true)
+      }
     } catch (cancelError) {
-      if (!terminalRef.current) setStatus('running')
-      // 取消失败**不覆盖**运行状态：研究还在继续，用户仍可再点一次停止。
+      if (signal.aborted || terminalRef.current) return
+      setStatus('running')
       setError(toStructuredError(cancelError, 'cancel_failed', '取消请求失败，研究仍在继续'))
     }
-  }, [runId])
+  }, [attachStream, runId, status, updateCard])
 
   /** 需求 36：提交当前交互卡片的回答（clarification: reply；plan_approval: approve|revise）。
 
-  成功后**重新挂流**（从 0 回放重建摘要/预览，seen 去重保证不重复计数），
+  成功后从最后一个成功消费的帧号继续，保留原摘要和预览，
   worker 认领后以 `Command(resume=)` 续跑，后续事件经新流送达。 */
   const answerInteraction = useCallback(async (action: string, text: string) => {
     const card = interactionRef.current
-    if (!runId || !card) return
+    const signal = viewRef.current?.signal
+    if (!runId || !card || !signal || interactionBusy || status !== 'running') return
+    const current = () => !signal.aborted && !terminalRef.current &&
+      interactionRef.current?.interaction_id === card.interaction_id
     setInteractionBusy(true)
     setInteractionError(null)
     try {
-      const response = await fetch(`/api/research/${runId}/interaction`, {
+      const response = await fetch(`/api/research/${encodeURIComponent(runId)}/interaction`, {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
         body: JSON.stringify({ interaction_id: card.interaction_id, action, text }),
       })
       if (!response.ok) throw await httpError(response, 'interaction_failed', '提交回答失败')
-      awaitingRef.current = false
-      terminalRef.current = false
-      interactionRef.current = null
-      setInteraction(null)
-      seenEventIdsRef.current.clear()
-      setEvents([])
-      attachStream(runId)
+      if (!current()) return
+      updateCard(null)
+      attachStream(runId, true)
     } catch (submitError) {
-      setInteractionError(
-        toStructuredError(submitError, 'interaction_failed', '提交失败，请重试'),
-      )
+      if (!current()) return
+      const failure = toStructuredError(submitError, 'interaction_failed', '提交失败，请重试')
+      if (failure.code === 'interaction_not_pending' || failure.code === 'interaction_conflict') {
+        updateCard(null)
+        attachStream(runId, true)
+      } else setInteractionError(failure)
     } finally {
-      setInteractionBusy(false)
+      if (!signal.aborted) setInteractionBusy(false)
     }
-  }, [attachStream, runId])
+  }, [attachStream, interactionBusy, runId, status, updateCard])
 
   /** 需求 36 H3：报告后追问（不重搜；证据池 grounding 由服务端校验）。 */
   const askFollowup = useCallback(async (question: string) => {
-    if (!runId || !question.trim()) return
+    const signal = viewRef.current?.signal
+    if (!runId || !signal || !question.trim() || followupBusy || status === 'starting') return
     setFollowupBusy(true)
     setFollowupError(null)
     try {
-      const response = await fetch(`/api/research/${runId}/follow-up`, {
+      const response = await fetch(`/api/research/${encodeURIComponent(runId)}/follow-up`, {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
         body: JSON.stringify({ question: question.trim() }),
       })
       if (!response.ok) throw await httpError(response, 'followup_failed', '追问失败')
       const payload = (await response.json()) as FollowupAnswer
+      if (signal.aborted) return
       setFollowups((previous) => [
         ...previous,
         {
@@ -356,11 +426,11 @@ export function useResearchStream() {
         },
       ])
     } catch (followupFailure) {
-      setFollowupError(toStructuredError(followupFailure, 'followup_failed', '追问失败，请重试'))
+      if (!signal.aborted) setFollowupError(toStructuredError(followupFailure, 'followup_failed', '追问失败，请重试'))
     } finally {
-      setFollowupBusy(false)
+      if (!signal.aborted) setFollowupBusy(false)
     }
-  }, [runId])
+  }, [followupBusy, runId, status])
 
   /** 审计 #328：登出/切换账号时把运行域恢复为空闲态 —— 含在途 SSE 与三个会话存储键。
    *
@@ -368,12 +438,11 @@ export function useResearchStream() {
    * 仍会把上一账号的报告写回屏幕；只清状态不清 sessionStorage，刷新后 `dr.draft` 会把
    * 上一账号的主题/附加要求填回表单。 */
   const resetRunState = useCallback(() => {
-    closeSource()
-    manualStartRef.current = false
+    disposeView()
     terminalRef.current = false
-    awaitingRef.current = false
     interactionRef.current = null
-    seenEventIdsRef.current.clear()
+    cursorRef.current = -1
+    setApprovalExpired(false)
     summaryRef.current = emptySummary()
     setRunId(IDLE_RUN_STATE.runId)
     setEvents([])
@@ -397,7 +466,7 @@ export function useResearchStream() {
       storage = null
     }
     clearSignedOutStorage(storage)
-  }, [closeSource])
+  }, [disposeView])
 
   const progress = useMemo(() => computeProgress(summary), [summary])
 
@@ -421,6 +490,8 @@ export function useResearchStream() {
     resetRunState,
     start,
     resume,
+    reconnect,
+    approvalExpired,
     cancel,
   }
 }
