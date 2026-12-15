@@ -26,9 +26,10 @@ function triggerDownload(blob: Blob, filename: string): void {
 export async function downloadSyncReport(
   runId: string,
   format: SyncExportFormat,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   try {
-    const response = await fetch(`/api/research/${runId}/report?format=${format}`)
+    const response = await fetch(`/api/research/${runId}/report?format=${format}`, { signal })
     if (!response.ok) return await readErrorMessage(response)
     const blob = await response.blob()
     const filename = filenameFromDisposition(response.headers.get('content-disposition'))
@@ -45,9 +46,11 @@ export async function downloadPdfReport(
   runId: string,
   pollIntervalMs = 1000,
   maxAttempts = 60,
+  signal?: AbortSignal,
 ): Promise<PdfExportState> {
   try {
     const created = await fetch(`/api/research/${runId}/export-jobs`, {
+      signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
       body: JSON.stringify({ kind: 'pdf' }),
@@ -56,7 +59,8 @@ export async function downloadPdfReport(
     const { export_id: exportId } = (await created.json()) as { export_id: string }
     let status = ''
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const probe = await fetch(`/api/research/${runId}/export-jobs/${exportId}`)
+      if (signal?.aborted) return 'failed'
+      const probe = await fetch(`/api/research/${runId}/export-jobs/${exportId}`, { signal })
       if (!probe.ok) return 'failed'
       status = ((await probe.json()) as { status: string }).status
       if (status === 'SUCCEEDED' || status === 'FAILED' || status === 'EXPIRED') break
@@ -64,7 +68,7 @@ export async function downloadPdfReport(
     }
     if (status === 'EXPIRED') return 'expired'
     if (status !== 'SUCCEEDED') return 'failed'
-    const response = await fetch(`/api/research/${runId}/export-jobs/${exportId}/download`)
+    const response = await fetch(`/api/research/${runId}/export-jobs/${exportId}/download`, { signal })
     if (!response.ok) return response.status === 410 ? 'expired' : 'failed'
     const filename = filenameFromDisposition(response.headers.get('content-disposition'))
       ?? `ikaoju-${runId}.pdf`

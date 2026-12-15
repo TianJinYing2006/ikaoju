@@ -6,6 +6,7 @@ import ShareModal from '../../components/ShareModal'
 import { SkeletonRows } from '../../components/ui'
 import { csrfHeaders, readErrorMessage } from '../../lib/api'
 import { formatDateTime } from '../../lib/format'
+import { statusPresentation } from '../../lib/presentation'
 import { downloadPdfReport, downloadSyncReport } from '../../lib/reportExport'
 import { createRequestGuard } from '../../lib/requestGuard'
 import type { RunBrief } from '../../types/api'
@@ -217,7 +218,7 @@ export default function HistoryPanel({ open, shareEnabled = false }: { open: boo
                 <option value="">全部</option>
                 <option value="SUCCEEDED">已完成</option>
                 <option value="FAILED">失败</option>
-                <option value="CANCELLED">已取消</option>
+                <option value="CANCELLED">已取消或预算停止</option>
                 <option value="TIMED_OUT">已超时</option>
                 <option value="RUNNING">运行中</option>
               </select>
@@ -278,7 +279,7 @@ export default function HistoryPanel({ open, shareEnabled = false }: { open: boo
                       已分享
                     </span>
                   )}
-                  {STATUS_LABELS[item.status] ?? item.status}
+                  {item.stop_reason === 'budget_exceeded' ? statusPresentation('budget_exceeded').label : STATUS_LABELS[item.status] ?? item.status}
                   {item.moderation_status && item.moderation_status !== 'cleared' && (
                     <span className="rounded border border-stamp-amber/40 px-1 text-stamp-amber"
                           data-testid="flagged-badge">

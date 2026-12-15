@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { openExports, openMore } from './helpers'
 
 for (const scenario of ['cancelled', 'timeout', 'empty-completed', 'normal', 'partial', 'under-review'] as const) {
   test(`report availability: ${scenario}`, async ({ page }) => {
@@ -30,11 +31,13 @@ for (const scenario of ['cancelled', 'timeout', 'empty-completed', 'normal', 'pa
       await expect(page.locator('#topic')).toBeVisible()
       await expect(page.getByText('暂无完整报告', { exact: true })).toBeVisible()
     } else {
+      if (!review) await openMore(page)
       await expect(page.getByTestId('workflow-interrupted')).toHaveCount(0)
       await expect(page.getByTestId('workflow-stage-report')).toHaveAttribute('data-stage-state', 'done')
       if (review) await expect(page.getByText('报告待人工复核', { exact: true })).toBeVisible()
       else await expect(page.locator('#stage-report')).toContainText('Available report')
     }
+    if (available && !review) await openExports(page)
     for (const action of [page.getByTestId('export-button'), page.getByTestId('export-pdf-button'), page.getByTestId('export-docx-button'), page.getByTestId('share-button'), page.getByRole('button', { name: '复制正文' })]) {
       if (!available || review) await expect(action).toBeDisabled()
       else await expect(action).toBeEnabled()

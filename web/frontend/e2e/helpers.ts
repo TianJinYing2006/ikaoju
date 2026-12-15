@@ -1,6 +1,23 @@
 import type { Page } from '@playwright/test'
 
-const TERMINAL = /研究完成|已取消|已到时限停止|运行失败|等待任务/
+const TERMINAL = /研究完成|已取消|已到时限停止|运行失败|等待任务|已达预算上限/
+
+export async function openExports(page: Page) {
+  await page.getByRole('button', { name: '复制与导出' }).click()
+}
+
+export async function openEvidence(page: Page) {
+  await page.getByRole('button', { name: '引用证据' }).click()
+}
+
+export async function openMore(page: Page) {
+  await page.getByRole('button', { name: '更多操作' }).click()
+}
+
+export async function startNewTopic(page: Page) {
+  await openMore(page)
+  await page.getByRole('button', { name: '新研究', exact: true }).click()
+}
 
 /** 等页面回到终局态；还在跑就点「停止」。
 

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { expect, test } from '@playwright/test'
 
-import { settleRun } from './helpers'
+import { openExports, settleRun } from './helpers'
 
 /** 需求 38 F2：PDF 异步导出（桌面端）。
 
@@ -22,6 +22,7 @@ test.describe('PDF 异步导出（需求 38 F2）', () => {
     await page.click('button[type="submit"]')
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 90_000 })
 
+    await openExports(page)
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 60_000 }),
       page.click('[data-testid="export-pdf-button"]'),
@@ -43,6 +44,7 @@ test.describe('PDF 异步导出（需求 38 F2）', () => {
     await page.click('button[type="submit"]')
     await expect(page.locator('[data-testid="report-heading"]')).toBeVisible({ timeout: 90_000 })
 
+    await openExports(page)
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 60_000 }),
       page.click('[data-testid="export-pdf-button"]'),

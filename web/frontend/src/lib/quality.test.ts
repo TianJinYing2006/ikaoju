@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { citationVerdict, filterCitations, isTaskComplete, qualityVerdict } from './quality'
+import { citationLocator, citationVerdict, filterCitations, isTaskComplete, qualityVerdict } from './quality'
 import type { CitationResult, ResearchResult, RunFinishedEvent } from '../types/agui'
 
 function citation(over: Partial<CitationResult> = {}): CitationResult {
@@ -50,6 +50,40 @@ function finished(over: Partial<RunFinishedEvent> = {}): RunFinishedEvent {
     ...over,
   }
 }
+
+describe('正文编号到证据卡的定位', () => {
+  it('显式 finding_id 优先，不在裁决里的编号不按下标猜', () => {
+    const locate = citationLocator([citation({ finding_id: '42' }), citation({ finding_id: '1' })])
+    expect(locate('42', 'claim', false)).toBe(1)
+    expect(locate('1', 'claim', false)).toBe(2)
+    expect(locate('2', 'claim', false)).toBeNull()
+  })
+  it('同号按前文精确区分，重复裁决、否定前缀及不明论断不可串位', () => {
+    const locate = citationLocator(['增长', '下降', '下降'].map(claim => citation({ finding_id: '8', claim })))
+    expect(locate('8', '背景。增长。', false)).toBe(1)
+    expect(locate('8', '没有增长', false)).toBeNull()
+    expect(locate('8', '下降', false)).toBeNull()
+    expect(locate('8', '不变', false)).toBeNull()
+  })
+  it('正文同号多次但只有一条裁决，必须按完整语句识别', () => {
+    const locate = citationLocator([citation({ finding_id: '1', claim: '样本甲的收入增长' })],
+      '本节导读 [来源: 1 · web]。样本甲的收入增长 [来源: 1 · web]')
+    expect(locate('1', '本节导读 ', false)).toBeNull()
+    expect(locate('1', '本节导读 [来源: 1 · web]。样本甲的收入增长 ', false)).toBe(1)
+    expect(locate('1', '不是[假设]样本甲的收入增长 ', false)).toBeNull()
+  })
+  it('相同论断同号出现两次而裁决只有一次，不能两处都借用该卡片', () => {
+    const locate = citationLocator([citation({ finding_id: '1', claim: '收入增长' })],
+      '收入增长 [来源: 1 · web]。**收入**增长 [来源: 1 · web]')
+    expect(locate('1', '收入增长 ', false)).toBeNull()
+  })
+  it('无 finding_id 的旧式裸编号仍可定位，但不越界', () => {
+    const locate = citationLocator([citation({ finding_id: '' })])
+    expect(locate('1', '', true)).toBe(1)
+    expect(locate('2', '', true)).toBeNull()
+    expect(locate('1', '', false)).toBeNull()
+  })
+})
 
 describe('citationVerdict：四态判定', () => {
   it('verification_failed 优先于 verified —— UNKNOWN 不得降格成通过', () => {
@@ -102,6 +136,7 @@ describe('isTaskComplete：任务维度只看是否正常跑完', () => {
   it('取消 / 超时 ⇒ 没跑完（与质量高低无关）', () => {
     expect(isTaskComplete(finished({ cancelled: true, stop_reason: 'cancelled' }))).toBe(false)
     expect(isTaskComplete(finished({ stop_reason: 'timeout' }))).toBe(false)
+    expect(isTaskComplete(finished({ stop_reason: 'budget_exceeded', cancelled: false }))).toBe(false)
   })
 
   it('无终局事件 ⇒ 没跑完', () => {

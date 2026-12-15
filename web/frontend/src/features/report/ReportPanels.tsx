@@ -1,5 +1,5 @@
 /** 结果区（R4a）：报告 / 引用校验 / 来源与决策 / 校验统计。 */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { ReportView } from '../../components/ReportView'
 import { CitationCard, EmptyState, SectionHeading, SourceRow } from '../../components/ui'
@@ -9,10 +9,16 @@ import type { CitationResult, ResearchResult } from '../../types/agui'
 
 type ReportCardProps = {
   result: ResearchResult
-  runId: string | null
   outputUnderReview: boolean
   hasReport: boolean
-  copyState: 'idle' | 'copied'
+  heading?: ReactNode
+  actions?: ReactNode
+  onCitationClick?: (citationNumber: number) => void
+}
+
+type ExportProps = Pick<ReportCardProps, 'result' | 'outputUnderReview' | 'hasReport'> & {
+  runId: string | null
+  copyState: 'idle' | 'copied' | 'failed'
   exportState: 'idle' | 'exported' | 'failed'
   /** 需求 38 F2：PDF 异步作业状态（创建→轮询→下载；`working` 期间按钮禁用）。 */
   pdfState: 'idle' | 'working' | 'exported' | 'failed' | 'expired'
@@ -22,7 +28,6 @@ type ReportCardProps = {
   onExport: () => void
   onExportPdf: () => void
   onExportDocx: () => void
-  onCitationClick?: (citationNumber: number) => void
   /** 需求 26：分享开关与入口（关闭时不渲染按钮）。 */
   shareEnabled?: boolean
   onShare?: () => void
@@ -37,7 +42,6 @@ export function ReportPreviewCard({ preview, stopping }: { preview: string; stop
     <section id="stage-report" className="surface-card overflow-hidden" data-testid="report-preview">
       <div className="flex flex-col justify-between gap-4 border-b border-rule px-5 py-5 sm:flex-row sm:items-center sm:px-6">
         <div>
-          <p className="text-xs font-medium text-stamp-blue">报告</p>
           <h2 className="mt-1 text-xl font-semibold text-ink">研究报告</h2>
           <p className="mt-1 text-xs text-ink-muted">
             正文生成中… · {preview.length.toLocaleString('zh-CN')} 字符
@@ -52,21 +56,8 @@ export function ReportPreviewCard({ preview, stopping }: { preview: string; stop
   )
 }
 
-export function ReportCard({ result, runId, outputUnderReview, hasReport, copyState, exportState, pdfState, docxState, onCopy, onExport, onExportPdf, onExportDocx, onCitationClick, shareEnabled, onShare }: ReportCardProps) {
+export function ExportActions({ result, runId, outputUnderReview, hasReport, copyState, exportState, pdfState, docxState, onCopy, onExport, onExportPdf, onExportDocx, shareEnabled, onShare }: ExportProps) {
   return (
-    <section id="stage-report" className="surface-card overflow-hidden">
-      <div className="flex flex-col justify-between gap-4 border-b border-rule px-5 py-5 sm:flex-row sm:items-center sm:px-6">
-        <div>
-          <p className="text-xs font-medium text-stamp-blue">报告</p>
-          <h2 className="mt-1 text-xl font-semibold text-ink" data-testid="report-heading">研究报告</h2>
-          <p className="mt-1 text-xs text-ink-muted">
-            {outputUnderReview
-              ? '报告命中内容安全预检，正在等待人工复核'
-              : `Markdown 安全渲染 · ${result.report.length.toLocaleString('zh-CN')} 字符`}
-          </p>
-        </div>
-        {/* 阶段栏「导出与分享」的锚点（验收点①）。这一排按钮就是该阶段的全部内容，
-            所以锚点挂在这里而不是另起区块 —— 单起区块会得到一个空壳。 */}
         <div id="stage-export" className="flex flex-wrap gap-2">
           <button className="secondary-button !px-3 !py-2" type="button" onClick={onCopy} disabled={!hasReport || !result.report || outputUnderReview}>
             {copyState === 'copied' ? '已复制' : '复制正文'}
@@ -120,13 +111,25 @@ export function ReportCard({ result, runId, outputUnderReview, hasReport, copySt
               分享
             </button>
           )}
+          {copyState === 'failed' && hasReport && !outputUnderReview && (
+            <p role="alert" className="text-xs text-stamp-amber">无法写入剪贴板，请手动复制或导出 .md 文件。</p>
+          )}
         </div>
-      </div>
-      <div className="px-5 py-6 sm:px-8 sm:py-8">
+  )
+}
+
+export function ReportCard({ heading, actions, result, outputUnderReview, hasReport, onCitationClick }: ReportCardProps) {
+  return (
+    <section id="stage-report" className="report-page" aria-label="研究报告">
+      {heading ?? <div className="report-tools">
+        <h2 data-testid="report-heading">研究报告</h2>
+        {actions}
+      </div>}
+      <div className="report-body">
         {outputUnderReview ? (
           <EmptyState icon="⚑" title="报告待人工复核" text="报告命中内容安全预检：复核通过或申诉处理前不开放查看与导出；如认为误判可提交申诉。" />
         ) : hasReport && result.report ? (
-          <ReportView report={result.report} onCitationClick={onCitationClick} citationCount={result.citations.length} />
+          <ReportView report={result.report} onCitationClick={onCitationClick} citations={result.citations} />
         ) : (
           <EmptyState icon="◌" title="暂无完整报告" text="运行在报告生成前停止，已完成的事件与统计仍保留。" />
         )}
@@ -138,7 +141,7 @@ export function ReportCard({ result, runId, outputUnderReview, hasReport, copySt
 type CitationsCardProps = {
   citations: CitationResult[]
   quality: Pick<QualityVerdict, 'counts'>
-  activeCitation?: number | null
+  activeCitation?: { number: number } | null
 }
 
 /** 方向 B 签名：引用证据挂在**页边栏**（与报告并排、可滚动、可聚焦），
@@ -146,6 +149,8 @@ type CitationsCardProps = {
 export function EvidenceMargin({ citations, quality, activeCitation = null }: CitationsCardProps) {
   const [filter, setFilter] = useState<CitationFilter>('all')
   const filteredCitations = useMemo(() => filterCitations(citations, filter), [citations, filter])
+  const originalIndexes = useMemo(() => new Map(citations.map((citation, index) => [citation, index])), [citations])
+  const [target, setTarget] = useState(activeCitation)
   const { counts } = quality
   const options: Array<{ key: CitationFilter; label: string; count: number }> = [
     { key: 'all', label: '全部', count: counts.total },
@@ -154,25 +159,26 @@ export function EvidenceMargin({ citations, quality, activeCitation = null }: Ci
     { key: 'refuted', label: '确证失败', count: counts.refuted },
     { key: 'unknown', label: '校验未完成', count: counts.unknown },
   ]
-  const detail = citations.length === 0
-    ? '暂无引用'
-    : `${counts.verified} / ${counts.total} 严格通过 · ${counts.refuted} 条确证失败 · ${counts.unknown} 条未完成`
+  const detail = citations.length ? `${counts.verified} / ${counts.total} 严格通过` : '暂无引用'
 
   // 新结果到达时回到全量，避免上一轮的筛选造成「引用消失」的错觉。
   useEffect(() => setFilter('all'), [citations])
 
-  // 正文点击的引用可能被当前筛选隐藏，先回到全量，再让浏览器滚动到目标卡。
+  // 只有明确的正文点击才切回全量。筛选本身不能因旧高亮被强制撤销。
   useEffect(() => {
-    if (!activeCitation) return
-    const visible = filteredCitations.some((citation) => citations.indexOf(citation) === activeCitation - 1)
-    if (!visible) {
-      setFilter('all')
-      return
-    }
-    const target = document.getElementById(`citation-${activeCitation}`)
-    target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    target?.focus({ preventScroll: true })
-  }, [activeCitation, citations, filteredCitations])
+    if (activeCitation) setFilter('all')
+    setTarget(activeCitation)
+  }, [activeCitation])
+  useEffect(() => {
+    if (!target) return
+    // 等抽屉记录原句的焦点后，再定位被点中的裁决行。
+    const frame = requestAnimationFrame(() => {
+      const card = document.getElementById(`citation-${target.number}`)
+      card?.scrollIntoView({ block: 'nearest' })
+      card?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [target])
 
   const emptyCopy: Record<CitationFilter, { title: string; text: string }> = {
     all: { title: '暂无引用记录', text: '报告可能在引用校验前停止，或本轮未生成可校验引用。' },
@@ -198,7 +204,7 @@ export function EvidenceMargin({ citations, quality, activeCitation = null }: Ci
               className={`min-w-0 rounded-md px-2 py-2 text-left text-[11px] font-semibold transition sm:text-center ${filter === option.key ? 'bg-sheet text-ink shadow-[0_1px_2px_rgba(23,27,25,0.08)]' : 'text-ink-muted hover:bg-sheet/70 hover:text-ink'}`}
               aria-pressed={filter === option.key}
               data-testid={`evidence-filter-${option.key}`}
-              onClick={() => setFilter(option.key)}
+              onClick={() => { setTarget(null); setFilter(option.key) }}
             >
               <span className="block truncate">{option.label}</span>
               <span className="mt-0.5 block font-mono text-[10px] font-normal tabular-nums text-ink-muted">{option.count}</span>
@@ -214,10 +220,10 @@ export function EvidenceMargin({ citations, quality, activeCitation = null }: Ci
         <ol className="mt-4 max-h-[58vh] space-y-2 overflow-y-auto pr-1" tabIndex={0}
             role="region" aria-label="引用列表">
           {filteredCitations.map((citation) => {
-            const originalIndex = citations.indexOf(citation)
+            const originalIndex = originalIndexes.get(citation)!
             return (
               <li key={`${citation.source}-${originalIndex}`}>
-                <CitationCard citation={citation} index={originalIndex} active={activeCitation === originalIndex + 1} />
+                <CitationCard citation={citation} index={originalIndex} active={target?.number === originalIndex + 1} />
               </li>
             )
           })}

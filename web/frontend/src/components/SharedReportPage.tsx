@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { readErrorMessage } from '../lib/api'
 import BeianLink from './BeianLink'
 import { ReportView } from './ReportView'
+import { Signature } from './Scenery'
 
 type Props = { token: string }
 
@@ -35,13 +36,8 @@ export default function SharedReportPage({ token }: Props) {
   }, [token])
 
   return (
-    <div className="min-h-dvh bg-paper">
-      <header className="border-b border-rule/70 bg-paper">
-        <div className="mx-auto flex max-w-4xl items-center justify-between px-5 py-4 text-[11px] text-ink-muted sm:px-8">
-          <span className="font-semibold text-ink">爱考据 iKaoju · 只读分享</span>
-          <span>可审计研究工作台</span>
-        </div>
-      </header>
+    <div className="shared-reading min-h-dvh bg-paper">
+      <header className="masthead"><Signature /><span className="text-xs text-ink-muted">只读分享</span></header>
       <main className="mx-auto max-w-4xl px-5 py-8 sm:px-8">
         {invalid && (
           <section className="surface-card p-8 text-center" data-testid="share-invalid">

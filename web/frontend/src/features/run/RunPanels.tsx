@@ -1,7 +1,8 @@
 /** 右栏运行看板（R4a/R5）：状态 / 错误 / 超时 / 摘要 / 指标 / 活动与降级。 */
 import { useEffect, useRef, useState } from 'react'
 import { ProgressBar } from '../../components/ProgressBar'
-import { EmptyState, SectionHeading, SummaryItem, TimelineItem } from '../../components/ui'
+import { Icon } from '../../components/Scenery'
+import { SectionHeading, SummaryItem, TimelineItem } from '../../components/ui'
 import { formatCost, formatDuration, formatNumber } from '../../lib/format'
 import { qualityTonePresentation } from '../../lib/presentation'
 import type { Progress } from '../../lib/progress'
@@ -59,6 +60,7 @@ type RunStripProps = {
   currentActivity: string
   progress: Progress
   cancelling: boolean
+  waiting: boolean
   running: boolean
   startedAt: number | null
   timeoutSeconds: number | null
@@ -68,26 +70,46 @@ type RunStripProps = {
   findingsCount: number
   sourceCount: number
   finished: RunFinishedEvent | undefined
-  elapsedMs: number
-  outputUnderReview: boolean
-  /** 验收点②：质量维度（与上面的任务状态正交）。 */
+  /** 质量与任务是否完成分别呈现。 */
   quality: QualityVerdict
+  onInspect?: () => void
 }
 
 /** 方向 B：运行状态压缩为一条横带（状态 + 实时进度 + 指标 + 终局摘要），
  *  让报告成为首屏主角；时间线/降级等过程细节下沉到报告之后。 */
 export function RunStrip({
-  statusInfo, runId, currentActivity, progress, cancelling, running, startedAt,
+  statusInfo, runId, currentActivity, progress, cancelling, waiting, running, startedAt,
   timeoutSeconds, stepsCount, tokenUsed, costLabel, findingsCount, sourceCount,
-  finished, elapsedMs, outputUnderReview, quality,
+  finished, quality, onInspect,
 }: RunStripProps) {
   const liveElapsedMs = useElapsedClock(startedAt, running)
   const remainingMs = timeoutSeconds === null ? null : Math.max(0, timeoutSeconds * 1000 - liveElapsedMs)
   // 质量徽标只在已有质量结论时出现：运行中显示「尚未校验」是噪音。
   const showQuality = quality.kind !== 'pending'
 
+  if (onInspect && finished) {
+    const { counts, kind } = quality
+    return (
+      <section id="stage-run" className="reader-status">
+        <button type="button" aria-haspopup="dialog" title="查看研究过程与校验明细" onClick={onInspect} data-testid="inspect-run">
+          <span data-testid="status-badge" className={statusInfo.className}>{statusInfo.label}</span>
+          {showQuality && <span data-testid="quality-badge" data-quality-kind={kind} className={qualityTonePresentation(quality.tone)}>
+            <Icon name={quality.tone === 'ok' ? 'seal' : 'alert'} size={15} />
+            {quality.label}{kind === 'passed' && ` ${counts.verified}/${counts.total}`}
+            {kind === 'refuted' && ` ${counts.refuted}`}{kind === 'incomplete' && ` ${counts.unknown}`}
+          </span>}
+          {(finished.degradation_count ?? 0) > 0 && <span className="text-stamp-amber" title="降级事件">
+            <Icon name="alert" size={14} />{finished.degradation_count}<span className="sr-only">项降级</span>
+          </span>}
+          <Icon name="down" size={14} />
+        </button>
+        {progress.outcome !== 'finished' && <ProgressBar progress={progress} cancelling={false} hasReport />}
+      </section>
+    )
+  }
+
   return (
-    <section id="stage-run" className="surface-card p-4 sm:p-5">
+    <section id="stage-run" className={`run-progress ${running && !waiting ? 'is-moving' : ''}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <span
           className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold ${statusInfo.className}`}
@@ -106,31 +128,27 @@ export function RunStrip({
             {quality.label}
           </span>
         )}
-        {runId && <span className="font-mono text-[11px] text-ink-muted">RUN {runId}</span>}
-        <p className="min-w-0 flex-1 truncate text-sm text-ink-muted">
-          {currentActivity || '提交主题后，这里会展示每个研究阶段、实时降级和最终引用依据。'}
-        </p>
-        <span className="font-mono text-xs tabular-nums text-ink">用时 {formatDuration(liveElapsedMs)}</span>
-        {running && remainingMs !== null && (
-          <span className="font-mono text-xs tabular-nums text-ink-muted">剩余约 {formatDuration(remainingMs)}</span>
+        <p className="min-w-0 flex-1 text-sm text-ink-muted [overflow-wrap:anywhere]">{running && currentActivity}</p>
+        {finished ? <span className="text-xs text-ink-muted">节点 {stepsCount} · {formatNumber(tokenUsed)} Token</span>
+          : runId && <span className="run-code">RUN {runId}</span>}
+        {running && <span className="font-mono text-xs tabular-nums text-ink">{formatDuration(liveElapsedMs)}</span>}
+        {running && !waiting && remainingMs !== null && (
+          <span className="font-mono text-xs tabular-nums text-ink-muted">距时限约 {formatDuration(remainingMs)}</span>
         )}
       </div>
 
       <div className="mt-4">
-        <ProgressBar progress={progress} cancelling={cancelling} />
+        <ProgressBar progress={progress} cancelling={cancelling} waiting={waiting}
+                     hasReport={finished?.has_report ?? Boolean(finished?.result?.report?.trim())} />
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-rule pt-3 text-xs text-ink-muted">
-        <span>节点 <span className="font-mono font-semibold tabular-nums text-ink">{stepsCount}</span></span>
-        <span>Token <span className="font-mono font-semibold tabular-nums text-ink">{formatNumber(tokenUsed)}</span></span>
-        <span>发现/来源 <span className="font-mono font-semibold tabular-nums text-ink">{formatNumber(findingsCount)}/{formatNumber(sourceCount)}</span></span>
-        <span>{costLabel}</span>
-      </div>
+      {!finished && <div className="run-numbers">
+        <span>节点 {stepsCount}</span>
+        <span>{formatNumber(tokenUsed)} Token</span>
+        <span>{formatNumber(findingsCount)} 条发现 · {formatNumber(sourceCount)} 个来源</span>
+        {finished === undefined && !running && <span>{costLabel}</span>}
+      </div>}
 
-      {finished && (
-        <RunSummary finished={finished} elapsedMs={elapsedMs} stepsCount={stepsCount}
-                    outputUnderReview={outputUnderReview} quality={quality} />
-      )}
     </section>
   )
 }
@@ -207,7 +225,15 @@ export function ErrorCard({ error, lastRequest, running, onRetry }: ErrorCardPro
   )
 }
 
-export function TimeoutCard({ timeoutSeconds }: { timeoutSeconds: number | null }) {
+export function TimeoutCard({ timeoutSeconds, approvalExpired }: { timeoutSeconds: number | null; approvalExpired?: boolean }) {
+  if (approvalExpired) {
+    return (
+      <section className="rounded-lg border border-stamp-amber/30 bg-stamp-amber/10 px-5 py-4 text-sm text-ink"
+               data-testid="timeout-card" role="status">
+        计划审批已过期，任务已停止。系统未自动批准计划，可修改主题后重新研究。
+      </section>
+    )
+  }
   return (
     <section
       className="rounded-lg border border-stamp-amber/30 bg-stamp-amber/10 px-5 py-4 text-sm text-stamp-amber animate-rise"
@@ -227,6 +253,7 @@ export function TimeoutCard({ timeoutSeconds }: { timeoutSeconds: number | null 
 }
 
 type RunSummaryProps = {
+  runId: string | null
   finished: RunFinishedEvent
   elapsedMs: number
   stepsCount: number
@@ -234,7 +261,7 @@ type RunSummaryProps = {
   quality: QualityVerdict
 }
 
-export function RunSummary({ finished, elapsedMs, stepsCount, outputUnderReview, quality }: RunSummaryProps) {
+export function RunSummary({ runId, finished, elapsedMs, stepsCount, outputUnderReview, quality }: RunSummaryProps) {
   return (
     <div className="mt-4 border-t border-rule pt-3" data-testid="run-summary">
       {/* 验收点②：终局摘要必须先回答「质量如何」，再谈数字 ——
@@ -244,14 +271,17 @@ export function RunSummary({ finished, elapsedMs, stepsCount, outputUnderReview,
         <p className="text-sm font-semibold text-ink">{quality.headline}</p>
         <p className="mt-1 text-pretty text-xs leading-5 text-ink-muted">{quality.detail}</p>
       </div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
-        <SummaryItem label="总耗时" value={formatDuration((finished.elapsed_seconds ?? elapsedMs / 1000) * 1000)} />
-        <SummaryItem label="完成节点" value={String(stepsCount)} />
-        <SummaryItem label="检索跳数" value={String(finished.result?.depth ?? 0)} />
-        <SummaryItem label="降级条目" value={String(finished.degradation_count ?? 0)} />
-        <SummaryItem label="报告字数" value={outputUnderReview ? '待复核' : finished.result?.report ? formatNumber(finished.result.report.length) : '—'} />
-        <SummaryItem label="成本估算" value={finished.cost_estimate_cny == null ? '—' : `≈ ¥${formatCost(finished.cost_estimate_cny)}`} />
-      </div>
+      <details className="run-detail">
+        <summary>运行明细</summary>
+        <div className="run-code mb-2">{runId && `RUN ${runId} · `}节点 {stepsCount} · {formatNumber(finished.token_used ?? 0)} Token</div>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-5">
+          <SummaryItem label="总耗时" value={formatDuration((finished.elapsed_seconds ?? elapsedMs / 1000) * 1000)} />
+          <SummaryItem label="检索跳数" value={String(finished.result?.depth ?? 0)} />
+          <SummaryItem label="降级条目" value={String(finished.degradation_count ?? 0)} />
+          <SummaryItem label="报告字数" value={outputUnderReview ? '待复核' : finished.result?.report ? formatNumber(finished.result.report.length) : '—'} />
+          <SummaryItem label="成本估算" value={finished.cost_estimate_cny == null ? '—' : `≈ ¥${formatCost(finished.cost_estimate_cny)}`} />
+        </div>
+      </details>
     </div>
   )
 }
@@ -264,28 +294,15 @@ type TracePanelsProps = {
 }
 
 export function TracePanels({ timeline, degradations, eventsCount, running }: TracePanelsProps) {
+  if (!timeline.length && !degradations.length) return null
   return (
-    <section className="space-y-4">
-      <div className="surface-card p-5 sm:p-6">
-        <SectionHeading eyebrow="实时轨迹" title="研究活动" detail={`${eventsCount} 条事件`} />
-        {/* P1-7 移动端：窄屏留给活动流的高度更小，避免一屏全是时间线 */}
-        {timeline.length === 0 ? (
-          <EmptyState compact icon="⌁" title="等待研究开始" text="事件会按最新优先排列，断线重连不会重新启动研究。" />
-        ) : (
-          <div className="mt-5 max-h-[360px] space-y-1 overflow-y-auto pr-1 sm:max-h-[520px]"
-               tabIndex={0} role="region" aria-label="研究活动事件流">
-            {timeline.map(({ event, index }) => (
-              <TimelineItem key={index} event={event} />
-            ))}
-          </div>
-        )}
+    <section className="trace-list">
+      <SectionHeading title="研究活动" detail={running ? `${eventsCount} 条 · 更新中` : `${eventsCount} 条`} />
+      <div className="event-flow" tabIndex={0} role="region" aria-label="研究活动事件流">
+        {timeline.map(({ event, index }) => <TimelineItem key={index} event={event} />)}
       </div>
-
-      <div className="surface-card p-5 sm:p-6">
-        <SectionHeading eyebrow="透明记录" title="降级与恢复" detail={`${degradations.length} 项`} />
-        {degradations.length === 0 ? (
-          <EmptyState compact icon="✓" title="暂无降级" text={running ? '如有工具或供应商降级，会在这里立即显示。' : '本次运行没有收到降级事件。'} />
-        ) : (
+      {degradations.length > 0 && <div className="exceptions">
+        <SectionHeading title="降级与恢复" detail={`${degradations.length} 项`} />
           <div className="mt-5 space-y-3">
             {degradations.map((event, index) => (
               <div key={`${event.component}-${index}`} className="rounded-lg border border-stamp-amber/30 bg-stamp-amber/10 p-4">
@@ -298,8 +315,7 @@ export function TracePanels({ timeline, degradations, eventsCount, running }: Tr
               </div>
             ))}
           </div>
-        )}
-      </div>
+      </div>}
     </section>
   )
 }

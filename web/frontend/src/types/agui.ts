@@ -243,7 +243,7 @@ export interface RunFinishedEvent extends AguiEvent {
   type: 'RUN_FINISHED'
   cancelled: boolean
   /** `timeout` = P1-2 协作式超时闸触发的停止（既非完成也非用户取消） */
-  stop_reason: 'completed' | 'cancelled' | 'timeout'
+  stop_reason: 'completed' | 'cancelled' | 'timeout' | 'budget_exceeded'
   run_status: RunStatus
   token_used: number
   /** LLM 成本估算（元）。口径：无 input/output 拆分，按最贵 output 单价计的**上界**。 */
