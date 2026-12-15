@@ -1,7 +1,10 @@
 # DeepResearch 依赖
 # LLM 与 Agent 编排
 langgraph>=0.2.0
-langgraph-checkpoint-postgres>=3.1,<4
+# #406：这三条现有依赖路径均需使用迁移至 meteorjson 的发行版。
+langgraph-checkpoint-postgres>=3.3,<4
+langgraph-sdk>=0.4.16,<0.5
+langsmith>=0.16.12,<1
 langchain-core>=0.3.0
 openai>=1.50,<1.93  # 锁 1.x：原为 langfuse.openai 包装器适配窗口（W3.2 实测）；需求 33 移除包装器后暂留锁，待独立复评（TBD-8）
 
